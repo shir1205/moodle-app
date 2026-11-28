@@ -1,4 +1,4 @@
-"""Analytics Router (Team 4 - Story #7: Identify at-risk students)."""
+"""Analytics Router (Team 4 - Story #7: At-risk students, Story #37: Personal progress, Story #39: Anonymous class comparison)."""
 import os
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -6,9 +6,15 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from supabase import Client, create_client
 
-from rbac import require_lecturer
+from rbac import UserRole, require_lecturer, require_roles
 
 router = APIRouter(prefix="/analytics", tags=["Analytics"])
+
+# Explicit RBAC dependency per Wiki matrix: student & admin only (blocks lecturer with 403)
+require_student_or_admin = require_roles(UserRole.STUDENT, UserRole.ADMIN)
+
+# Minimum distinct graded students required to publish an anonymous class average
+MIN_STUDENTS_FOR_CLASS_COMPARISON = 2
 
 
 def get_supabase() -> Client:
@@ -71,6 +77,83 @@ def _parse_due_date(raw_due_date: Optional[str]) -> Optional[datetime]:
         return parsed
     except ValueError:
         return None
+
+
+def _fetch_published_grades(
+    supabase: Client,
+) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """
+    Fetch published grades from public.submission_grades (published_at IS NOT NULL).
+    Returns:
+      - published_grades: mapping submission_id -> {grade, feedback, published_at}
+      - unpublished_ids: submission_ids that exist in submission_grades with published_at IS NULL
+    Falls back cleanly to empty dicts if submission_grades is blocked by RLS or unavailable.
+    """
+    published_grades: dict[str, dict[str, Any]] = {}
+    unpublished_ids: set[str] = set()
+    try:
+        grades_res = (
+            supabase.table("submission_grades")
+            .select("submission_id, grade, feedback, published_at")
+            .execute()
+        )
+        for grade_row in grades_res.data or []:
+            sub_id = grade_row.get("submission_id")
+            if not sub_id:
+                continue
+
+            published_at = grade_row.get("published_at")
+            if published_at is None:
+                unpublished_ids.add(sub_id)
+                continue
+
+            raw_grade = grade_row.get("grade")
+            if raw_grade is None:
+                continue
+            try:
+                grade_val = float(raw_grade)
+            except (TypeError, ValueError):
+                continue
+
+            published_grades[sub_id] = {
+                "grade": grade_val,
+                "feedback": grade_row.get("feedback"),
+                "published_at": published_at,
+            }
+    except Exception as e:
+        print(
+            "Warning: unable to fetch submission_grades (using submissions.grade fallback): "
+            f"{e}"
+        )
+
+    return published_grades, unpublished_ids
+
+
+def _resolve_published_grade(
+    submission: dict[str, Any],
+    published_grades: dict[str, dict[str, Any]],
+    unpublished_ids: set[str],
+) -> tuple[Optional[float], Optional[str], Optional[str]]:
+    """
+    Resolve (grade, feedback, published_at) for a single submission.
+    Explicitly hides grades whose submission_id is marked unpublished (published_at IS NULL).
+    """
+    sub_id = submission.get("id")
+    if sub_id and sub_id in unpublished_ids:
+        return None, None, None
+
+    if sub_id and sub_id in published_grades:
+        entry = published_grades[sub_id]
+        return entry["grade"], entry.get("feedback"), entry.get("published_at")
+
+    # Fallback if submission_grades is blocked by RLS and submissions has a legacy grade field
+    raw_grade = submission.get("grade")
+    if raw_grade is None:
+        return None, None, None
+    try:
+        return float(raw_grade), submission.get("feedback"), submission.get("updated_at")
+    except (TypeError, ValueError):
+        return None, None, None
 
 
 @router.get("/at-risk")
@@ -232,3 +315,422 @@ async def get_at_risk_students(
         )
 
     return at_risk_students
+
+
+@router.get("/me/progress")
+async def get_my_progress(
+    course_id: Optional[str] = None,
+    current_user: dict = Depends(require_student_or_admin),
+):
+    """
+    Story #37 (4.2.1): Return personal grades, average grade, and completion
+    percentage strictly for the authenticated student.
+    """
+    student_id = current_user.get("user_id") or current_user.get("id")
+    if not student_id:
+        raise HTTPException(status_code=401, detail="לא ניתן לזהות את המשתמש המחובר")
+
+    normalized_course_id = (
+        course_id.strip()
+        if course_id and course_id.strip() and course_id.strip().lower() != "all"
+        else None
+    )
+
+    try:
+        supabase = get_supabase()
+        assignments_res = supabase.table("assignments").select("*").execute()
+        # Filter submissions strictly by the authenticated user's ID
+        submissions_res = (
+            supabase.table("submissions")
+            .select("*")
+            .eq("student_id", student_id)
+            .execute()
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"Database error (GET /analytics/me/progress): {e}")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to fetch student progress data from Supabase",
+        )
+
+    all_assignments = assignments_res.data or []
+    student_submissions = [
+        s for s in (submissions_res.data or []) if s.get("student_id") == student_id
+    ]
+    published_grades, unpublished_ids = _fetch_published_grades(supabase)
+
+    all_published_assignments = _filter_assignments_for_student(
+        all_assignments, student_id, course_id=None
+    )
+    available_courses = sorted(
+        {
+            a["course_id"]
+            for a in all_published_assignments
+            if a.get("course_id")
+        }
+    )
+
+    relevant_assignments = (
+        [a for a in all_published_assignments if a.get("course_id") == normalized_course_id]
+        if normalized_course_id
+        else all_published_assignments
+    )
+
+    # Map each assignment_id to the best/latest submission for the current student
+    submission_by_assignment: dict[str, dict[str, Any]] = {}
+    for sub in student_submissions:
+        a_id = sub.get("assignment_id")
+        if not a_id:
+            continue
+        existing = submission_by_assignment.get(a_id)
+        if existing is None:
+            submission_by_assignment[a_id] = sub
+            continue
+
+        # Prefer a submission with a published grade; otherwise prefer the latest submitted_at
+        new_grade, _, _ = _resolve_published_grade(sub, published_grades, unpublished_ids)
+        old_grade, _, _ = _resolve_published_grade(existing, published_grades, unpublished_ids)
+        if new_grade is not None and old_grade is None:
+            submission_by_assignment[a_id] = sub
+        elif (sub.get("submitted_at") or "") > (existing.get("submitted_at") or ""):
+            submission_by_assignment[a_id] = sub
+
+    now_utc = datetime.now(timezone.utc)
+    assignment_grades: list[dict[str, Any]] = []
+    upcoming_assignments: list[dict[str, Any]] = []
+    graded_values: list[float] = []
+    completed_assignments_count = 0
+
+    course_buckets: dict[str, dict[str, Any]] = {}
+
+    for assignment in relevant_assignments:
+        a_id = assignment.get("id")
+        if not a_id:
+            continue
+
+        a_course_id = assignment.get("course_id") or "general"
+        bucket = course_buckets.setdefault(
+            a_course_id,
+            {
+                "course_id": a_course_id,
+                "total_assignments_count": 0,
+                "completed_assignments_count": 0,
+                "grades": [],
+            },
+        )
+        bucket["total_assignments_count"] += 1
+
+        sub = submission_by_assignment.get(a_id)
+        is_submitted = (
+            sub is not None
+            and (sub.get("status") or "submitted").strip().lower() != "not_submitted"
+        )
+        if is_submitted:
+            completed_assignments_count += 1
+            bucket["completed_assignments_count"] += 1
+
+        grade_val: Optional[float] = None
+        feedback_val: Optional[str] = None
+        published_at_val: Optional[str] = None
+        if sub is not None:
+            grade_val, feedback_val, published_at_val = _resolve_published_grade(
+                sub, published_grades, unpublished_ids
+            )
+            if grade_val is not None:
+                graded_values.append(grade_val)
+                bucket["grades"].append(grade_val)
+
+        max_grade_raw = assignment.get("max_grade")
+        try:
+            max_grade = float(max_grade_raw) if max_grade_raw is not None else 100.0
+        except (TypeError, ValueError):
+            max_grade = 100.0
+
+        assignment_grades.append(
+            {
+                "assignment_id": a_id,
+                "course_id": a_course_id,
+                "assignment_title": assignment.get("title") or a_id,
+                "due_date": assignment.get("due_date"),
+                "max_grade": max_grade,
+                "status": (sub.get("status") if sub else "not_submitted"),
+                "submitted_at": sub.get("submitted_at") if sub else None,
+                "student_grade": grade_val,
+                "feedback": feedback_val,
+                "published_at": published_at_val,
+            }
+        )
+
+        due_dt = _parse_due_date(assignment.get("due_date"))
+        if due_dt is not None and due_dt > now_utc:
+            upcoming_assignments.append(
+                {
+                    "id": a_id,
+                    "course_id": a_course_id,
+                    "title": assignment.get("title") or a_id,
+                    "due_date": assignment.get("due_date"),
+                    "max_grade": max_grade,
+                    "is_submitted": is_submitted,
+                }
+            )
+
+    upcoming_assignments.sort(key=lambda item: item.get("due_date") or "")
+
+    total_assignments_count = len(assignment_grades)
+    completion_rate_percent = (
+        min(100.0, round((completed_assignments_count / total_assignments_count) * 100, 1))
+        if total_assignments_count > 0
+        else 0.0
+    )
+
+    has_grades = len(graded_values) > 0
+    student_average: Optional[float] = (
+        round(sum(graded_values) / len(graded_values), 2) if has_grades else None
+    )
+
+    courses_summary: list[dict[str, Any]] = []
+    for cid in sorted(course_buckets.keys()):
+        b = course_buckets[cid]
+        total_c = b["total_assignments_count"]
+        comp_c = b["completed_assignments_count"]
+        c_grades = b["grades"]
+        courses_summary.append(
+            {
+                "course_id": cid,
+                "total_assignments_count": total_c,
+                "completed_assignments_count": comp_c,
+                "completion_rate_percent": (
+                    min(100.0, round((comp_c / total_c) * 100, 1)) if total_c > 0 else 0.0
+                ),
+                "graded_assignments_count": len(c_grades),
+                "average_grade": (
+                    round(sum(c_grades) / len(c_grades), 2) if c_grades else None
+                ),
+            }
+        )
+
+    return {
+        "student_id": student_id,
+        "course_id": normalized_course_id,
+        "available_courses": available_courses,
+        "completion_rate_percent": completion_rate_percent,
+        "completed_assignments_count": completed_assignments_count,
+        "total_assignments_count": total_assignments_count,
+        "graded_assignments_count": len(graded_values),
+        "student_average": student_average,
+        "has_grades": has_grades,
+        "message": None if has_grades else "טרם פורסמו ציונים עבורך בקורסים הנבחרים.",
+        "courses_summary": courses_summary,
+        "assignment_grades": assignment_grades,
+        "upcoming_assignments": upcoming_assignments,
+    }
+
+
+@router.get("/me/comparison")
+async def get_my_class_comparison(
+    course_id: Optional[str] = None,
+    current_user: dict = Depends(require_student_or_admin),
+):
+    """
+    Story #39 (4.2.2): Return anonymous comparison of the authenticated student's
+    personal average / grades against the class average per course and per assignment.
+    Strictly aggregates server-side without exposing any other student's identity or grades.
+    """
+    student_id = current_user.get("user_id") or current_user.get("id")
+    if not student_id:
+        raise HTTPException(status_code=401, detail="לא ניתן לזהות את המשתמש המחובר")
+
+    normalized_course_id = (
+        course_id.strip()
+        if course_id and course_id.strip() and course_id.strip().lower() != "all"
+        else None
+    )
+
+    try:
+        supabase = get_supabase()
+        assignments_res = supabase.table("assignments").select("*").execute()
+        submissions_res = supabase.table("submissions").select("*").execute()
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"Database error (GET /analytics/me/comparison): {e}")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to fetch class comparison data from Supabase",
+        )
+
+    all_assignments = assignments_res.data or []
+    all_submissions = submissions_res.data or []
+    published_grades, unpublished_ids = _fetch_published_grades(supabase)
+
+    all_published_assignments = _filter_assignments_for_student(
+        all_assignments, student_id, course_id=None
+    )
+    available_courses = sorted(
+        {
+            a["course_id"]
+            for a in all_published_assignments
+            if a.get("course_id")
+        }
+    )
+
+    relevant_assignments = (
+        [a for a in all_published_assignments if a.get("course_id") == normalized_course_id]
+        if normalized_course_id
+        else all_published_assignments
+    )
+    relevant_assignment_ids = {a.get("id") for a in relevant_assignments if a.get("id")}
+
+    # Deduplicate published grades per (assignment_id, student_id) using latest submission
+    latest_graded: dict[tuple[str, str], tuple[str, float]] = {}
+    for sub in all_submissions:
+        a_id = sub.get("assignment_id")
+        sub_student_id = sub.get("student_id")
+        if not a_id or not sub_student_id or a_id not in relevant_assignment_ids:
+            continue
+
+        grade_val, _, _ = _resolve_published_grade(sub, published_grades, unpublished_ids)
+        if grade_val is None:
+            continue
+
+        key = (a_id, sub_student_id)
+        submitted_ts = sub.get("submitted_at") or ""
+        if key not in latest_graded or submitted_ts >= latest_graded[key][0]:
+            latest_graded[key] = (submitted_ts, grade_val)
+
+    # Group deduplicated grades by assignment_id -> {student_id: grade}
+    grades_by_assignment: dict[str, dict[str, float]] = {}
+    for (a_id, sub_student_id), (_, grade_val) in latest_graded.items():
+        grades_by_assignment.setdefault(a_id, {})[sub_student_id] = grade_val
+
+    assignments_comparison: list[dict[str, Any]] = []
+    course_buckets: dict[str, dict[str, Any]] = {}
+    overall_student_grades: list[float] = []
+    overall_class_grades: list[float] = []
+    overall_distinct_students: set[str] = set()
+
+    for assignment in relevant_assignments:
+        a_id = assignment.get("id")
+        if not a_id:
+            continue
+
+        a_course_id = assignment.get("course_id") or "general"
+        c_bucket = course_buckets.setdefault(
+            a_course_id,
+            {
+                "student_grades": [],
+                "class_grades": [],
+                "distinct_students": set(),
+            },
+        )
+
+        student_grade_map = grades_by_assignment.get(a_id, {})
+        my_grade = student_grade_map.get(student_id)
+        if my_grade is not None:
+            overall_student_grades.append(my_grade)
+            c_bucket["student_grades"].append(my_grade)
+
+        for sid, g_val in student_grade_map.items():
+            overall_class_grades.append(g_val)
+            overall_distinct_students.add(sid)
+            c_bucket["class_grades"].append(g_val)
+            c_bucket["distinct_students"].add(sid)
+
+        # Only expose anonymous class average when >= MIN_STUDENTS_FOR_CLASS_COMPARISON distinct students have published grades
+        if len(student_grade_map) >= MIN_STUDENTS_FOR_CLASS_COMPARISON:
+            a_class_avg: Optional[float] = round(
+                sum(student_grade_map.values()) / len(student_grade_map), 2
+            )
+        else:
+            a_class_avg = None
+
+        max_grade_raw = assignment.get("max_grade")
+        try:
+            max_grade = float(max_grade_raw) if max_grade_raw is not None else 100.0
+        except (TypeError, ValueError):
+            max_grade = 100.0
+
+        assignments_comparison.append(
+            {
+                "assignment_id": a_id,
+                "course_id": a_course_id,
+                "assignment_title": assignment.get("title") or a_id,
+                "max_grade": max_grade,
+                "student_grade": my_grade,
+                "class_average": a_class_avg,
+                "has_enough_data": my_grade is not None and a_class_avg is not None,
+            }
+        )
+
+    courses_comparison: list[dict[str, Any]] = []
+    for cid in sorted(course_buckets.keys()):
+        b = course_buckets[cid]
+        c_student_grades = b["student_grades"]
+        c_class_grades = b["class_grades"]
+        c_distinct_students = b["distinct_students"]
+
+        c_student_avg: Optional[float] = (
+            round(sum(c_student_grades) / len(c_student_grades), 2)
+            if c_student_grades
+            else None
+        )
+        c_class_avg: Optional[float] = (
+            round(sum(c_class_grades) / len(c_class_grades), 2)
+            if len(c_distinct_students) >= MIN_STUDENTS_FOR_CLASS_COMPARISON and c_class_grades
+            else None
+        )
+        c_delta: Optional[float] = (
+            round(c_student_avg - c_class_avg, 2)
+            if c_student_avg is not None and c_class_avg is not None
+            else None
+        )
+
+        courses_comparison.append(
+            {
+                "course_id": cid,
+                "student_average": c_student_avg,
+                "class_average": c_class_avg,
+                "delta_from_class": c_delta,
+                "has_enough_data": c_student_avg is not None and c_class_avg is not None,
+            }
+        )
+
+    student_average: Optional[float] = (
+        round(sum(overall_student_grades) / len(overall_student_grades), 2)
+        if overall_student_grades
+        else None
+    )
+    class_average: Optional[float] = (
+        round(sum(overall_class_grades) / len(overall_class_grades), 2)
+        if len(overall_distinct_students) >= MIN_STUDENTS_FOR_CLASS_COMPARISON
+        and overall_class_grades
+        else None
+    )
+    delta_from_class: Optional[float] = (
+        round(student_average - class_average, 2)
+        if student_average is not None and class_average is not None
+        else None
+    )
+
+    has_enough_data = student_average is not None and class_average is not None
+    if has_enough_data:
+        message: Optional[str] = None
+    elif student_average is None:
+        message = "טרם פורסמו ציונים עבורך, ולכן אין עדיין מספיק נתונים להשוואה לממוצע הכיתה."
+    else:
+        message = "אין עדיין מספיק נתונים אנונימיים מסטודנטים נוספים כדי להציג ממוצע כיתתי להשוואה."
+
+    return {
+        "student_id": student_id,
+        "course_id": normalized_course_id,
+        "available_courses": available_courses,
+        "student_average": student_average,
+        "class_average": class_average,
+        "delta_from_class": delta_from_class,
+        "has_enough_data": has_enough_data,
+        "message": message,
+        "courses_comparison": courses_comparison,
+        "assignments_comparison": assignments_comparison,
+    }
