@@ -20,6 +20,7 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
+  Legend,
 } from 'recharts';
 import {
   TrendingUp,
@@ -147,7 +148,7 @@ export const StudentDashboardPage: React.FC = () => {
 
     try {
       const classAvgText =
-        comparison?.has_enough_data && comparison.class_average !== null
+        comparison && comparison.has_enough_data && comparison.class_average !== null
           ? `${comparison.class_average}`
           : 'אין מספיק נתונים';
       const summaryStr = `השלמת ${progress.completion_rate_percent}% מהמטלות (${progress.completed_assignments_count}/${progress.total_assignments_count}), ממוצע נוכחי: ${progress.student_average ?? 'אין עדיין ציונים'}, ממוצע כיתתי אנונימי: ${classAvgText}. פירוט מטלות: ${progress.assignment_grades
@@ -286,12 +287,12 @@ export const StudentDashboardPage: React.FC = () => {
                   ממוצע כיתתי (אנונימי)
                 </div>
                 <div className="text-2xl font-black text-teal-600 dark:text-teal-400 tabular-nums">
-                  {hasComparisonData && comparison?.class_average !== null
+                  {hasComparisonData && comparison && comparison.class_average !== null
                     ? comparison.class_average
                     : '—'}
                 </div>
                 <div className="text-[11px] text-slate-400 mt-0.5">
-                  {hasComparisonData && comparison?.delta_from_class !== null
+                  {hasComparisonData && comparison && comparison.delta_from_class !== null
                     ? comparison.delta_from_class >= 0
                       ? `+${comparison.delta_from_class} מעל הממוצע`
                       : `${comparison.delta_from_class} מתחת לממוצע`
