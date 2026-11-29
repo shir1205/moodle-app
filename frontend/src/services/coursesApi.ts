@@ -217,3 +217,28 @@ export async function publishSubmissionGrade(
   const response = await authFetch(url, { method: 'POST' });
   return handleResponse<GradingGrade>(response);
 }
+
+export async function updateCourseMaterial(
+  courseId: string,
+  materialId: string,
+  changes: { title: string; description: string }
+): Promise<void> {
+  const response = await authFetch(
+    `${API_BASE}/api/courses/${encodeURIComponent(courseId)}/materials/${encodeURIComponent(materialId)}`,
+    { method: 'PATCH', body: JSON.stringify(changes) }
+  );
+
+  if (!response.ok) await handleResponse(response);
+}
+
+export async function deleteCourseMaterial(
+  courseId: string,
+  materialId: string
+): Promise<void> {
+  const response = await authFetch(
+    `${API_BASE}/api/courses/${encodeURIComponent(courseId)}/materials/${encodeURIComponent(materialId)}`,
+    { method: 'DELETE' }
+  );
+
+  if (!response.ok) await handleResponse(response);
+}

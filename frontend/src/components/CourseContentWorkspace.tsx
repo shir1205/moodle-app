@@ -1,5 +1,6 @@
 import { AssignmentGrading } from './AssignmentGrading';
 import React, { useEffect, useState } from 'react';
+import { useAuth } from '../context/AuthContext';
 import {
   AuthContext,
   UserRole,
@@ -7,6 +8,8 @@ import {
   createUnit,
   fetchMaterials,
   uploadMaterial,
+  updateCourseMaterial,
+  deleteCourseMaterial,
   fetchAssignments,
   createAssignment,
   publishAssignment,
@@ -27,6 +30,14 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
 
   const [units, setUnits] = useState<any[]>([]);
   const [materials, setMaterials] = useState<any[]>([]);
+  const { role: accountRole } = useAuth();
+  const canManageMaterials = accountRole?.toLowerCase() === 'lecturer';
+  const [editingMaterial, setEditingMaterial] = useState<{
+    id: string;
+    title: string;
+    description: string;
+  } | null>(null);
+  const [materialActionBusy, setMaterialActionBusy] = useState(false);
   const [assignments, setAssignments] = useState<any[]>([]);
   const [mySubmissions, setMySubmissions] = useState<Record<string, any>>({});
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -156,6 +167,44 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
       showMsg('err', e.message);
     }
   };
+
+    async function handleSaveMaterial(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingMaterial || materialActionBusy) return;
+
+    setMaterialActionBusy(true);
+    try {
+      await updateCourseMaterial(courseId, editingMaterial.id, {
+        title: editingMaterial.title.trim(),
+        description: editingMaterial.description,
+      });
+      setEditingMaterial(null);
+      showMsg('ok', 'חומר הלימוד עודכן');
+      await loadAllData();
+    } catch (cause) {
+      showMsg('err', cause instanceof Error ? cause.message : 'עדכון החומר נכשל.');
+    } finally {
+      setMaterialActionBusy(false);
+    }
+  }
+
+  async function handleDeleteMaterial(materialId: string, title: string) {
+    if (materialActionBusy || !window.confirm(`להסיר את „${title}” מרשימת החומרים?`)) {
+      return;
+    }
+
+    setMaterialActionBusy(true);
+    try {
+      await deleteCourseMaterial(courseId, materialId);
+      setEditingMaterial(null);
+      showMsg('ok', 'חומר הלימוד הוסר מהרשימה');
+      await loadAllData();
+    } catch (cause) {
+      showMsg('err', cause instanceof Error ? cause.message : 'מחיקת החומר נכשלה.');
+    } finally {
+      setMaterialActionBusy(false);
+    }
+  }
 
   const handleStudentSubmit = async (assignmentId: string) => {
     const file = selectedSubFiles[assignmentId];
@@ -320,11 +369,96 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
               {materials
                 .filter((m) => m.unit_id === u.id)
                 .map((m) => (
-                  <li key={m.id} className="text-sm flex items-center justify-between bg-white px-3 py-1.5 rounded border">
-                    <span>📄 {m.title} ({m.file_type})</span>
-                    <a href={m.file_url} target="_blank" rel="noreferrer" className="text-indigo-600 text-xs underline">
-                      צפה / הורד
-                    </a>
+                <li key={m.id} className="space-y-2 rounded border bg-white px-3 py-2 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span>{m.title} ({m.file_type})</span>
+                        {m.description && (
+                          <p className="text-xs text-slate-600">{m.description}</p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <a
+                          href={m.file_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-indigo-600 underline"
+                        >
+                          צפה / הורד
+                        </a>
+                        {canManageMaterials && (
+                          <>
+                            <button
+                              type="button"
+                              className="text-indigo-700"
+                              disabled={materialActionBusy}
+                              onClick={() => setEditingMaterial({
+                                id: m.id,
+                                title: m.title,
+                                description: m.description ?? '',
+                              })}
+                            >
+                              עריכה
+                            </button>
+                            <button
+                              type="button"
+                              className="text-red-700"
+                              disabled={materialActionBusy}
+                              onClick={() => void handleDeleteMaterial(m.id, m.title)}
+                            >
+                              מחיקה
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {canManageMaterials && editingMaterial && editingMaterial.id === m.id && (
+                      <form onSubmit={handleSaveMaterial} className="space-y-2 border-t pt-2">
+                        <label className="block">
+                          שם החומר
+                          <input
+                            required
+                            className="block w-full rounded border p-2"
+                            value={editingMaterial.title}
+                            onChange={(event) => {
+                              const title = event.target.value;
+                              setEditingMaterial((current) => current ? { ...current, title } : current);
+                            }}
+                            disabled={materialActionBusy}
+                          />
+                        </label>
+                        <label className="block">
+                          תיאור
+                          <textarea
+                            className="block w-full rounded border p-2"
+                            value={editingMaterial.description}
+                            onChange={(event) => setEditingMaterial({
+                              ...editingMaterial,
+                              description: event.target.value,
+                            })}
+                            disabled={materialActionBusy}
+                          />
+                        </label>
+                        <div className="flex gap-3">
+                          <button
+                            type="submit"
+                            className="rounded bg-indigo-600 px-3 py-1 text-white"
+                            disabled={materialActionBusy || !editingMaterial.title.trim()}
+                          >
+                            שמירה
+                          </button>
+                          <button
+                            type="button"
+                            disabled={materialActionBusy}
+                            onClick={() => setEditingMaterial(null)}
+                          >
+                            ביטול
+                          </button>
+                        </div>
+                      </form>
+                    )}
                   </li>
                 ))}
             </ul>

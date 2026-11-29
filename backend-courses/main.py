@@ -199,6 +199,78 @@ def get_course_materials(course_id: str):
     )
     return res.data
 
+class CourseMaterialUpdate(BaseModel):
+    title: str = Field(min_length=1)
+    description: Optional[str] = None
+
+
+def require_course_lecturer(
+    course_id: str,
+    user: dict = Depends(require_roles("lecturer")),
+):
+    if submissions_db is None:
+        raise HTTPException(
+            status_code=503,
+            detail="שירות חומרי הלימוד אינו זמין כרגע.",
+        )
+
+    membership = (
+        submissions_db.table("course_lecturers")
+        .select("lecturer_id")
+        .eq("course_id", course_id)
+        .eq("lecturer_id", user["user_id"])
+        .limit(1)
+        .execute()
+    )
+    if not membership.data:
+        raise HTTPException(
+            status_code=403,
+            detail="רק מרצה המשויך לקורס יכול לערוך או למחוק חומרי לימוד.",
+        )
+
+
+@app.patch("/api/courses/{course_id}/materials/{material_id}")
+def update_course_material(
+    course_id: str,
+    material_id: str,
+    body: CourseMaterialUpdate,
+    _access: None = Depends(require_course_lecturer),
+):
+    title = body.title.strip()
+    if not title:
+        raise HTTPException(status_code=422, detail="יש להזין שם לחומר הלימוד.")
+
+    changes = body.model_dump(exclude_unset=True)
+    changes["title"] = title
+
+    result = (
+        submissions_db.table("course_materials")
+        .update(changes)
+        .eq("course_id", course_id)
+        .eq("id", material_id)
+        .execute()
+    )
+    if not result.data:
+        raise HTTPException(status_code=404, detail="חומר הלימוד לא נמצא בקורס.")
+
+    return result.data[0]
+
+@app.delete("/api/courses/{course_id}/materials/{material_id}", status_code=204)
+def delete_course_material(
+    course_id: str,
+    material_id: str,
+    _access: None = Depends(require_course_lecturer),
+):
+    result = (
+        submissions_db.table("course_materials")
+        .delete()
+        .eq("course_id", course_id)
+        .eq("id", material_id)
+        .execute()
+    )
+    if not result.data:
+        raise HTTPException(status_code=404, detail="חומר הלימוד לא נמצא בקורס.")
+
     # =====================================================================
 # Stories 22 & 25: Draft Assignments & Active Fetch (Tasks 113, 115)
 # =====================================================================
