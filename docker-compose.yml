@@ -1,6 +1,3 @@
-# CampuScope - הרצת כל המערכת: docker compose up --build
-# הפורטים תואמים ל-tests/test_integration.py
-
 services:
   frontend:
     build: ./frontend
@@ -12,13 +9,13 @@ services:
       - backend-courses
       - backend-ai
 
-  backend-core:          # צוות 1 - משתמשים, הרשאות, אבטחה
+  backend-core:
     build: ./backend-core
     ports:
       - "8001:8000"
     env_file: .env
 
-  backend-courses:       # צוות 2 - קורסים ומטלות
+  backend-courses:
     build:
       context: .
       dockerfile: backend-courses/Dockerfile
@@ -26,8 +23,10 @@ services:
       - "8002:8000"
     env_file: .env
 
-  backend-ai:            # צוות 3 - עוזר AI
-    build: ./backend-ai
+  backend-ai:
+    build:
+      context: .
+      dockerfile: backend-ai/Dockerfile
     ports:
       - "8003:8000"
     env_file: .env
