@@ -8,6 +8,7 @@ import { useAuth } from '../context/AuthContext';
 import { CourseService } from '../services/courseService';
 import {
   AnalyticsService,
+  StudentComparisonResponse,
   StudentProgressResponse,
 } from '../services/analyticsService';
 import { AiService } from '../services/aiService';
@@ -19,6 +20,7 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
+  Legend,
 } from 'recharts';
 import {
   TrendingUp,
@@ -32,6 +34,8 @@ import {
   Loader2,
   AlertTriangle,
   RefreshCw,
+  Users,
+  ShieldCheck,
 } from 'lucide-react';
 
 const resolveCourseLabel = (courseId: string): string => {
@@ -50,7 +54,9 @@ export const StudentDashboardPage: React.FC = () => {
   const { currentUser } = useAuth();
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>('all');
+  const [chartView, setChartView] = useState<'assignments' | 'courses'>('assignments');
   const [progress, setProgress] = useState<StudentProgressResponse | null>(null);
+  const [comparison, setComparison] = useState<StudentComparisonResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -58,14 +64,17 @@ export const StudentDashboardPage: React.FC = () => {
   const [aiTip, setAiTip] = useState<string>('');
   const [aiLoading, setAiLoading] = useState<boolean>(false);
 
-  const loadProgress = useCallback(async (courseId: string) => {
+  const loadDashboardData = useCallback(async (courseId: string) => {
     setLoading(true);
     setError(null);
+    const param = courseId === 'all' ? undefined : courseId;
     try {
-      const data = await AnalyticsService.fetchMyProgress(
-        courseId === 'all' ? undefined : courseId
-      );
-      setProgress(data);
+      const [progressData, comparisonData] = await Promise.all([
+        AnalyticsService.fetchMyProgress(param),
+        AnalyticsService.fetchMyComparison(param),
+      ]);
+      setProgress(progressData);
+      setComparison(comparisonData);
     } catch (err) {
       setError(
         err instanceof Error
@@ -73,27 +82,59 @@ export const StudentDashboardPage: React.FC = () => {
           : 'אירעה שגיאה בטעינת נתוני ההתקדמות והציונים'
       );
       setProgress(null);
+      setComparison(null);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadProgress(selectedCourseId);
-  }, [selectedCourseId, loadProgress]);
+    loadDashboardData(selectedCourseId);
+  }, [selectedCourseId, loadDashboardData]);
 
-  const availableCourses = progress?.available_courses ?? [];
+  const availableCourses = progress?.available_courses ?? comparison?.available_courses ?? [];
   const hasGradedAssignments = Boolean(progress?.has_grades);
+  const hasComparisonData = Boolean(comparison?.has_enough_data);
 
-  const gradedChartData = (progress?.assignment_grades ?? [])
-    .filter((g) => g.student_grade !== null)
-    .map((g) => ({
+  // Lookup maps from anonymous comparison response
+  const classAvgByAssignment = new Map<string, number | null>(
+    (comparison?.assignments_comparison ?? []).map((item) => [
+      item.assignment_id,
+      item.class_average,
+    ])
+  );
+  const classAvgByCourse = new Map<string, number | null>(
+    (comparison?.courses_comparison ?? []).map((item) => [
+      item.course_id,
+      item.class_average,
+    ])
+  );
+
+  // Comparison chart datasets (Story #39)
+  const assignmentChartData = (comparison?.assignments_comparison ?? [])
+    .filter((item) => item.student_grade !== null || item.class_average !== null)
+    .map((item) => ({
       name:
-        g.assignment_title.length > 20
-          ? `${g.assignment_title.substring(0, 18)}...`
-          : g.assignment_title,
-      'הציון שלי': g.student_grade as number,
+        item.assignment_title.length > 20
+          ? `${item.assignment_title.substring(0, 18)}...`
+          : item.assignment_title,
+      'הציון שלי': item.student_grade,
+      'ממוצע כיתתי אנונימי': item.class_average,
     }));
+
+  const courseChartData = (comparison?.courses_comparison ?? [])
+    .filter((item) => item.student_average !== null || item.class_average !== null)
+    .map((item) => {
+      const label = resolveCourseLabel(item.course_id);
+      return {
+        name: label.length > 20 ? `${label.substring(0, 18)}...` : label,
+        'הציון שלי': item.student_average,
+        'ממוצע כיתתי אנונימי': item.class_average,
+      };
+    });
+
+  const activeChartData =
+    chartView === 'courses' ? courseChartData : assignmentChartData;
 
   const selectedCourseTitle =
     selectedCourseId === 'all'
@@ -106,7 +147,11 @@ export const StudentDashboardPage: React.FC = () => {
     setAiTip('');
 
     try {
-      const summaryStr = `השלמת ${progress.completion_rate_percent}% מהמטלות (${progress.completed_assignments_count}/${progress.total_assignments_count}), ממוצע נוכחי: ${progress.student_average ?? 'אין עדיין ציונים'}. פירוט מטלות: ${progress.assignment_grades
+      const classAvgText =
+        comparison && comparison.has_enough_data && comparison.class_average !== null
+          ? `${comparison.class_average}`
+          : 'אין מספיק נתונים';
+      const summaryStr = `השלמת ${progress.completion_rate_percent}% מהמטלות (${progress.completed_assignments_count}/${progress.total_assignments_count}), ממוצע נוכחי: ${progress.student_average ?? 'אין עדיין ציונים'}, ממוצע כיתתי אנונימי: ${classAvgText}. פירוט מטלות: ${progress.assignment_grades
         .map((g) => `${g.assignment_title}: ${g.student_grade ?? 'טרם פורסם ציון'}`)
         .join(', ')}`;
       const res = await AiService.getStudentRecommendation(
@@ -134,7 +179,7 @@ export const StudentDashboardPage: React.FC = () => {
             <span>לוח ביצועים והתקדמות אקדמית</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-            מעקב אישי בזמן אמת אחר הציונים שפורסמו, ממוצע הציונים ואחוז השלמת המטלות שלך
+            מעקב אישי בזמן אמת אחר הציונים שפורסמו, אחוז השלמת המטלות והשוואה אנונימית לממוצע הכיתה
           </p>
         </div>
 
@@ -163,7 +208,7 @@ export const StudentDashboardPage: React.FC = () => {
       {loading && (
         <div className="p-12 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center gap-3 text-slate-500">
           <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
-          <span className="text-sm font-medium">טוען נתוני התקדמות וציונים אישיים...</span>
+          <span className="text-sm font-medium">טוען נתוני התקדמות, ציונים והשוואה כיתתית...</span>
         </div>
       )}
 
@@ -175,7 +220,7 @@ export const StudentDashboardPage: React.FC = () => {
             <span className="text-sm font-medium">{error}</span>
           </div>
           <button
-            onClick={() => loadProgress(selectedCourseId)}
+            onClick={() => loadDashboardData(selectedCourseId)}
             className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -212,7 +257,7 @@ export const StudentDashboardPage: React.FC = () => {
           </div>
 
           {/* Metric KPI Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {/* Personal Average */}
             <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
               <div>
@@ -230,8 +275,32 @@ export const StudentDashboardPage: React.FC = () => {
                     : 'טרם פורסמו ציונים'}
                 </div>
               </div>
-              <div className="w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 flex items-center justify-center">
-                <Award className="w-6 h-6" />
+              <div className="w-11 h-11 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 flex items-center justify-center shrink-0">
+                <Award className="w-5 h-5" />
+              </div>
+            </div>
+
+            {/* Anonymous Class Average (Story #39) */}
+            <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
+              <div>
+                <div className="text-xs text-slate-500 font-semibold mb-1">
+                  ממוצע כיתתי (אנונימי)
+                </div>
+                <div className="text-2xl font-black text-teal-600 dark:text-teal-400 tabular-nums">
+                  {hasComparisonData && comparison && comparison.class_average !== null
+                    ? comparison.class_average
+                    : '—'}
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  {hasComparisonData && comparison && comparison.delta_from_class !== null
+                    ? comparison.delta_from_class >= 0
+                      ? `+${comparison.delta_from_class} מעל הממוצע`
+                      : `${comparison.delta_from_class} מתחת לממוצע`
+                    : 'אין מספיק נתונים להשוואה'}
+                </div>
+              </div>
+              <div className="w-11 h-11 rounded-2xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 flex items-center justify-center shrink-0">
+                <Users className="w-5 h-5" />
               </div>
             </div>
 
@@ -241,15 +310,15 @@ export const StudentDashboardPage: React.FC = () => {
                 <div className="text-xs text-slate-500 font-semibold mb-1">
                   אחוז השלמת פעילויות
                 </div>
-                <div className="text-2xl font-black text-teal-600 dark:text-teal-400 tabular-nums">
+                <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
                   {progress.completion_rate_percent}%
                 </div>
                 <div className="text-[11px] text-slate-400 mt-0.5">
                   התקדמות בהגשת מטלות
                 </div>
               </div>
-              <div className="w-12 h-12 rounded-2xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 flex items-center justify-center">
-                <TrendingUp className="w-6 h-6" />
+              <div className="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 text-indigo-600 flex items-center justify-center shrink-0">
+                <TrendingUp className="w-5 h-5" />
               </div>
             </div>
 
@@ -266,13 +335,13 @@ export const StudentDashboardPage: React.FC = () => {
                   מטלות פעילות
                 </div>
               </div>
-              <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-600 flex items-center justify-center">
-                <CheckCircle2 className="w-6 h-6 text-emerald-600" />
+              <div className="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 text-emerald-600 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-5 h-5" />
               </div>
             </div>
           </div>
 
-          {/* Empty Grades Notice (Acceptance Criterion #4) */}
+          {/* Empty Grades Notice (Story #37) */}
           {!hasGradedAssignments && (
             <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 flex items-center gap-3 text-amber-900 dark:text-amber-200 text-xs">
               <Info className="w-5 h-5 text-amber-600 shrink-0" />
@@ -290,56 +359,95 @@ export const StudentDashboardPage: React.FC = () => {
                 סיכום התקדמות וציונים לפי קורס
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {progress.courses_summary.map((course) => (
-                  <div
-                    key={course.course_id}
-                    className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-2"
-                  >
-                    <div className="text-xs font-bold text-slate-900 dark:text-white">
-                      {resolveCourseLabel(course.course_id)}
+                {progress.courses_summary.map((course) => {
+                  const courseClassAvg = classAvgByCourse.get(course.course_id) ?? null;
+                  return (
+                    <div
+                      key={course.course_id}
+                      className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-2"
+                    >
+                      <div className="text-xs font-bold text-slate-900 dark:text-white">
+                        {resolveCourseLabel(course.course_id)}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-slate-500">
+                        <span>
+                          התקדמות: {course.completion_rate_percent}% ({course.completed_assignments_count}/{course.total_assignments_count})
+                        </span>
+                        <span className="font-bold text-indigo-600 dark:text-indigo-400">
+                          אישי: {course.average_grade !== null ? course.average_grade : '—'}
+                        </span>
+                        <span className="font-bold text-teal-600 dark:text-teal-400">
+                          כיתה: {courseClassAvg !== null ? courseClassAvg : '—'}
+                        </span>
+                      </div>
+                      <div className="w-full bg-slate-200 dark:bg-slate-700 h-1.5 rounded-full overflow-hidden">
+                        <div
+                          className="bg-indigo-600 h-full rounded-full"
+                          style={{ width: `${course.completion_rate_percent}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span>התקדמות: {course.completion_rate_percent}% ({course.completed_assignments_count}/{course.total_assignments_count})</span>
-                      <span className="font-bold text-indigo-600 dark:text-indigo-400">
-                        ממוצע: {course.average_grade !== null ? course.average_grade : '—'}
-                      </span>
-                    </div>
-                    <div className="w-full bg-slate-200 dark:bg-slate-700 h-1.5 rounded-full overflow-hidden">
-                      <div
-                        className="bg-indigo-600 h-full rounded-full"
-                        style={{ width: `${course.completion_rate_percent}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
 
-          {/* Personal Grades Chart + AI Tip */}
+          {/* Comparison Chart: Student Grade vs Anonymous Class Average (Story #39) */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  ציונים אישיים במטלות
+                  השוואת הישגים אישיים מול ממוצע הכיתה האנונימי
                 </h3>
-                <p className="text-xs text-slate-400">
-                  מציג אך ורק את הציונים שפורסמו עבור החשבון המחובר
+                <p className="text-xs text-slate-400 flex items-center gap-1.5 mt-0.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+                  <span>
+                    פרטיות מובטחת: מוצג ממוצע כיתתי אגרגטיבי בלבד ללא שמות או ציונים אישיים של סטודנטים אחרים
+                  </span>
                 </p>
               </div>
 
-              <button
-                onClick={handleGenerateAiTip}
-                disabled={aiLoading}
-                className="px-4 py-2 bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-700 hover:to-indigo-600 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1.5 shrink-0 disabled:opacity-50"
-              >
-                {aiLoading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Sparkles className="w-4 h-4" />
-                )}
-                <span>הפק המלצת AI לשיפור הישגים</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {/* Toggle between assignment-level and course-level comparison */}
+                <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-800 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setChartView('assignments')}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition-colors ${
+                      chartView === 'assignments'
+                        ? 'bg-white dark:bg-slate-900 text-indigo-600 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    לפי מטלות
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartView('courses')}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition-colors ${
+                      chartView === 'courses'
+                        ? 'bg-white dark:bg-slate-900 text-indigo-600 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    לפי קורסים
+                  </button>
+                </div>
+
+                <button
+                  onClick={handleGenerateAiTip}
+                  disabled={aiLoading}
+                  className="px-3.5 py-2 bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-700 hover:to-indigo-600 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                >
+                  {aiLoading ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>המלצת AI</span>
+                </button>
+              </div>
             </div>
 
             {aiTip && (
@@ -352,15 +460,20 @@ export const StudentDashboardPage: React.FC = () => {
               </div>
             )}
 
-            {gradedChartData.length === 0 ? (
-              <div className="py-10 text-center text-xs text-slate-400">
-                אין עדיין ציונים שפורסמו להצגה בגרף.
+            {/* Insufficient Data Message (Story #39 Acceptance Criterion #5) */}
+            {!hasComparisonData || activeChartData.length === 0 ? (
+              <div className="p-6 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-3 text-slate-600 dark:text-slate-300 text-xs">
+                <Info className="w-5 h-5 text-indigo-500 shrink-0" />
+                <span>
+                  {comparison?.message ||
+                    'אין עדיין מספיק נתונים להשוואה לממוצע הכיתה.'}
+                </span>
               </div>
             ) : (
               <div className="h-64 w-full pt-4">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
-                    data={gradedChartData}
+                    data={activeChartData}
                     margin={{ top: 10, right: 10, left: 0, bottom: 20 }}
                   >
                     <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
@@ -375,7 +488,9 @@ export const StudentDashboardPage: React.FC = () => {
                         fontSize: '12px',
                       }}
                     />
+                    <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }} />
                     <Bar dataKey="הציון שלי" fill="#4F46E5" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="ממוצע כיתתי אנונימי" fill="#14B8A6" radius={[6, 6, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -387,7 +502,7 @@ export const StudentDashboardPage: React.FC = () => {
             {/* Grades Table */}
             <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                פירוט ציוני מטלות
+                פירוט ציוני מטלות והשוואה לממוצע הכיתה
               </h3>
 
               {progress.assignment_grades.length === 0 ? (
@@ -403,48 +518,55 @@ export const StudentDashboardPage: React.FC = () => {
                         <th className="py-2.5 px-3 font-semibold text-start">קורס</th>
                         <th className="py-2.5 px-3 font-semibold text-start">מועד הגשה</th>
                         <th className="py-2.5 px-3 font-semibold text-start">ציון אישי</th>
+                        <th className="py-2.5 px-3 font-semibold text-start">ממוצע כיתה</th>
                         <th className="py-2.5 px-3 font-semibold text-start">משוב</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {progress.assignment_grades.map((g) => (
-                        <tr
-                          key={g.assignment_id}
-                          className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                        >
-                          <td className="py-3 px-3 font-bold text-slate-900 dark:text-white">
-                            {g.assignment_title}
-                          </td>
-                          <td className="py-3 px-3 text-slate-500">
-                            {resolveCourseLabel(g.course_id)}
-                          </td>
-                          <td className="py-3 px-3 text-slate-500 tabular-nums">
-                            {formatDate(g.due_date)}
-                          </td>
-                          <td className="py-3 px-3 tabular-nums font-bold">
-                            {g.student_grade !== null ? (
-                              <span
-                                className={
-                                  g.student_grade >= 60
-                                    ? 'text-indigo-600 dark:text-indigo-400'
-                                    : 'text-rose-600'
-                                }
-                              >
-                                {g.student_grade} / {g.max_grade}
-                              </span>
-                            ) : (
-                              <span className="text-slate-400 font-normal">
-                                {g.status === 'not_submitted'
-                                  ? 'טרם הוגש'
-                                  : 'הוגש · ממתין לציון'}
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-3 px-3 text-slate-500">
-                            {g.feedback || '—'}
-                          </td>
-                        </tr>
-                      ))}
+                      {progress.assignment_grades.map((g) => {
+                        const aClassAvg = classAvgByAssignment.get(g.assignment_id) ?? null;
+                        return (
+                          <tr
+                            key={g.assignment_id}
+                            className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                          >
+                            <td className="py-3 px-3 font-bold text-slate-900 dark:text-white">
+                              {g.assignment_title}
+                            </td>
+                            <td className="py-3 px-3 text-slate-500">
+                              {resolveCourseLabel(g.course_id)}
+                            </td>
+                            <td className="py-3 px-3 text-slate-500 tabular-nums">
+                              {formatDate(g.due_date)}
+                            </td>
+                            <td className="py-3 px-3 tabular-nums font-bold">
+                              {g.student_grade !== null ? (
+                                <span
+                                  className={
+                                    g.student_grade >= 60
+                                      ? 'text-indigo-600 dark:text-indigo-400'
+                                      : 'text-rose-600'
+                                  }
+                                >
+                                  {g.student_grade} / {g.max_grade}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400 font-normal">
+                                  {g.status === 'not_submitted'
+                                    ? 'טרם הוגש'
+                                    : 'הוגש · ממתין לציון'}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 text-teal-600 dark:text-teal-400 tabular-nums font-semibold">
+                              {aClassAvg !== null ? aClassAvg : '—'}
+                            </td>
+                            <td className="py-3 px-3 text-slate-500">
+                              {g.feedback || '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

@@ -1,4 +1,4 @@
-"""Analytics Router (Team 4 - Story #7: At-risk students, Story #37: Personal progress & grades)."""
+"""Analytics Router (Team 4 - Story #7: At-risk students, Story #37: Personal progress, Story #39: Anonymous class comparison)."""
 import os
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -12,6 +12,9 @@ router = APIRouter(prefix="/analytics", tags=["Analytics"])
 
 # Explicit RBAC dependency per Wiki matrix: student & admin only (blocks lecturer with 403)
 require_student_or_admin = require_roles(UserRole.STUDENT, UserRole.ADMIN)
+
+# Minimum distinct graded students required to publish an anonymous class average
+MIN_STUDENTS_FOR_CLASS_COMPARISON = 2
 
 
 def get_supabase() -> Client:
@@ -400,7 +403,6 @@ async def get_my_progress(
     graded_values: list[float] = []
     completed_assignments_count = 0
 
-    # Per-course aggregation across all relevant assignments
     course_buckets: dict[str, dict[str, Any]] = {}
 
     for assignment in relevant_assignments:
@@ -523,4 +525,212 @@ async def get_my_progress(
         "courses_summary": courses_summary,
         "assignment_grades": assignment_grades,
         "upcoming_assignments": upcoming_assignments,
+    }
+
+
+@router.get("/me/comparison")
+async def get_my_class_comparison(
+    course_id: Optional[str] = None,
+    current_user: dict = Depends(require_student_or_admin),
+):
+    """
+    Story #39 (4.2.2): Return anonymous comparison of the authenticated student's
+    personal average / grades against the class average per course and per assignment.
+    Strictly aggregates server-side without exposing any other student's identity or grades.
+    """
+    student_id = current_user.get("user_id") or current_user.get("id")
+    if not student_id:
+        raise HTTPException(status_code=401, detail="לא ניתן לזהות את המשתמש המחובר")
+
+    normalized_course_id = (
+        course_id.strip()
+        if course_id and course_id.strip() and course_id.strip().lower() != "all"
+        else None
+    )
+
+    try:
+        supabase = get_supabase()
+        assignments_res = supabase.table("assignments").select("*").execute()
+        submissions_res = supabase.table("submissions").select("*").execute()
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"Database error (GET /analytics/me/comparison): {e}")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to fetch class comparison data from Supabase",
+        )
+
+    all_assignments = assignments_res.data or []
+    all_submissions = submissions_res.data or []
+    published_grades, unpublished_ids = _fetch_published_grades(supabase)
+
+    all_published_assignments = _filter_assignments_for_student(
+        all_assignments, student_id, course_id=None
+    )
+    available_courses = sorted(
+        {
+            a["course_id"]
+            for a in all_published_assignments
+            if a.get("course_id")
+        }
+    )
+
+    relevant_assignments = (
+        [a for a in all_published_assignments if a.get("course_id") == normalized_course_id]
+        if normalized_course_id
+        else all_published_assignments
+    )
+    relevant_assignment_ids = {a.get("id") for a in relevant_assignments if a.get("id")}
+
+    # Deduplicate published grades per (assignment_id, student_id) using latest submission
+    latest_graded: dict[tuple[str, str], tuple[str, float]] = {}
+    for sub in all_submissions:
+        a_id = sub.get("assignment_id")
+        sub_student_id = sub.get("student_id")
+        if not a_id or not sub_student_id or a_id not in relevant_assignment_ids:
+            continue
+
+        grade_val, _, _ = _resolve_published_grade(sub, published_grades, unpublished_ids)
+        if grade_val is None:
+            continue
+
+        key = (a_id, sub_student_id)
+        submitted_ts = sub.get("submitted_at") or ""
+        if key not in latest_graded or submitted_ts >= latest_graded[key][0]:
+            latest_graded[key] = (submitted_ts, grade_val)
+
+    # Group deduplicated grades by assignment_id -> {student_id: grade}
+    grades_by_assignment: dict[str, dict[str, float]] = {}
+    for (a_id, sub_student_id), (_, grade_val) in latest_graded.items():
+        grades_by_assignment.setdefault(a_id, {})[sub_student_id] = grade_val
+
+    assignments_comparison: list[dict[str, Any]] = []
+    course_buckets: dict[str, dict[str, Any]] = {}
+    overall_student_grades: list[float] = []
+    overall_class_grades: list[float] = []
+    overall_distinct_students: set[str] = set()
+
+    for assignment in relevant_assignments:
+        a_id = assignment.get("id")
+        if not a_id:
+            continue
+
+        a_course_id = assignment.get("course_id") or "general"
+        c_bucket = course_buckets.setdefault(
+            a_course_id,
+            {
+                "student_grades": [],
+                "class_grades": [],
+                "distinct_students": set(),
+            },
+        )
+
+        student_grade_map = grades_by_assignment.get(a_id, {})
+        my_grade = student_grade_map.get(student_id)
+        if my_grade is not None:
+            overall_student_grades.append(my_grade)
+            c_bucket["student_grades"].append(my_grade)
+
+        for sid, g_val in student_grade_map.items():
+            overall_class_grades.append(g_val)
+            overall_distinct_students.add(sid)
+            c_bucket["class_grades"].append(g_val)
+            c_bucket["distinct_students"].add(sid)
+
+        # Only expose anonymous class average when >= MIN_STUDENTS_FOR_CLASS_COMPARISON distinct students have published grades
+        if len(student_grade_map) >= MIN_STUDENTS_FOR_CLASS_COMPARISON:
+            a_class_avg: Optional[float] = round(
+                sum(student_grade_map.values()) / len(student_grade_map), 2
+            )
+        else:
+            a_class_avg = None
+
+        max_grade_raw = assignment.get("max_grade")
+        try:
+            max_grade = float(max_grade_raw) if max_grade_raw is not None else 100.0
+        except (TypeError, ValueError):
+            max_grade = 100.0
+
+        assignments_comparison.append(
+            {
+                "assignment_id": a_id,
+                "course_id": a_course_id,
+                "assignment_title": assignment.get("title") or a_id,
+                "max_grade": max_grade,
+                "student_grade": my_grade,
+                "class_average": a_class_avg,
+                "has_enough_data": my_grade is not None and a_class_avg is not None,
+            }
+        )
+
+    courses_comparison: list[dict[str, Any]] = []
+    for cid in sorted(course_buckets.keys()):
+        b = course_buckets[cid]
+        c_student_grades = b["student_grades"]
+        c_class_grades = b["class_grades"]
+        c_distinct_students = b["distinct_students"]
+
+        c_student_avg: Optional[float] = (
+            round(sum(c_student_grades) / len(c_student_grades), 2)
+            if c_student_grades
+            else None
+        )
+        c_class_avg: Optional[float] = (
+            round(sum(c_class_grades) / len(c_class_grades), 2)
+            if len(c_distinct_students) >= MIN_STUDENTS_FOR_CLASS_COMPARISON and c_class_grades
+            else None
+        )
+        c_delta: Optional[float] = (
+            round(c_student_avg - c_class_avg, 2)
+            if c_student_avg is not None and c_class_avg is not None
+            else None
+        )
+
+        courses_comparison.append(
+            {
+                "course_id": cid,
+                "student_average": c_student_avg,
+                "class_average": c_class_avg,
+                "delta_from_class": c_delta,
+                "has_enough_data": c_student_avg is not None and c_class_avg is not None,
+            }
+        )
+
+    student_average: Optional[float] = (
+        round(sum(overall_student_grades) / len(overall_student_grades), 2)
+        if overall_student_grades
+        else None
+    )
+    class_average: Optional[float] = (
+        round(sum(overall_class_grades) / len(overall_class_grades), 2)
+        if len(overall_distinct_students) >= MIN_STUDENTS_FOR_CLASS_COMPARISON
+        and overall_class_grades
+        else None
+    )
+    delta_from_class: Optional[float] = (
+        round(student_average - class_average, 2)
+        if student_average is not None and class_average is not None
+        else None
+    )
+
+    has_enough_data = student_average is not None and class_average is not None
+    if has_enough_data:
+        message: Optional[str] = None
+    elif student_average is None:
+        message = "טרם פורסמו ציונים עבורך, ולכן אין עדיין מספיק נתונים להשוואה לממוצע הכיתה."
+    else:
+        message = "אין עדיין מספיק נתונים אנונימיים מסטודנטים נוספים כדי להציג ממוצע כיתתי להשוואה."
+
+    return {
+        "student_id": student_id,
+        "course_id": normalized_course_id,
+        "available_courses": available_courses,
+        "student_average": student_average,
+        "class_average": class_average,
+        "delta_from_class": delta_from_class,
+        "has_enough_data": has_enough_data,
+        "message": message,
+        "courses_comparison": courses_comparison,
+        "assignments_comparison": assignments_comparison,
     }

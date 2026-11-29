@@ -75,6 +75,37 @@ export interface StudentProgressResponse {
   upcoming_assignments: UpcomingAssignmentItem[];
 }
 
+export interface CourseComparisonItem {
+  course_id: string;
+  student_average: number | null;
+  class_average: number | null;
+  delta_from_class: number | null;
+  has_enough_data: boolean;
+}
+
+export interface AssignmentComparisonItem {
+  assignment_id: string;
+  course_id: string;
+  assignment_title: string;
+  max_grade: number;
+  student_grade: number | null;
+  class_average: number | null;
+  has_enough_data: boolean;
+}
+
+export interface StudentComparisonResponse {
+  student_id: string;
+  course_id: string | null;
+  available_courses: string[];
+  student_average: number | null;
+  class_average: number | null;
+  delta_from_class: number | null;
+  has_enough_data: boolean;
+  message: string | null;
+  courses_comparison: CourseComparisonItem[];
+  assignments_comparison: AssignmentComparisonItem[];
+}
+
 export class AnalyticsService {
   private static init(): void {
     if (!localStorage.getItem(StorageService.keys.SYSTEM_SETTINGS)) {
@@ -432,5 +463,55 @@ export class AnalyticsService {
     }
 
     return data as StudentProgressResponse;
+  }
+
+  /**
+   * Story #39: Fetch anonymous class average comparison for the authenticated student
+   * from backend-core (GET /analytics/me/comparison).
+   */
+  static async fetchMyComparison(courseId?: string): Promise<StudentComparisonResponse> {
+    if (!getAuthToken()) {
+      throw new Error('יש להתחבר למערכת כדי לצפות בהשוואה לממוצע הכיתה');
+    }
+
+    const query =
+      courseId && courseId !== 'all'
+        ? `?course_id=${encodeURIComponent(courseId)}`
+        : '';
+    const response = await authFetch(`/analytics/me/comparison${query}`, {
+      method: 'GET',
+    });
+
+    if (!response.ok) {
+      if (response.status === 401) {
+        throw new Error('פג תוקף ההתחברות — יש להתחבר מחדש כדי לצפות בהשוואה');
+      }
+      if (response.status === 403) {
+        throw new Error('אין הרשאה לצפות בהשוואת הציונים (מיועד לסטודנטים ולמנהלים בלבד)');
+      }
+
+      let detail = `שגיאה בטעינת נתוני ההשוואה (${response.status})`;
+      try {
+        const errorBody = await response.json();
+        if (typeof errorBody?.detail === 'string' && errorBody.detail.trim()) {
+          detail = errorBody.detail;
+        }
+      } catch {
+        // Keep default status error message
+      }
+      throw new Error(detail);
+    }
+
+    const data: unknown = await response.json();
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      !Array.isArray((data as StudentComparisonResponse).courses_comparison) ||
+      !Array.isArray((data as StudentComparisonResponse).assignments_comparison)
+    ) {
+      throw new Error('תגובה לא צפויה משרת האנליטיקה');
+    }
+
+    return data as StudentComparisonResponse;
   }
 }
