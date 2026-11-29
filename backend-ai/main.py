@@ -1,16 +1,20 @@
 """CampuScope AI Assistant (Team 3)"""
 import json
+import logging
 import os
+import re
 import sys
+import time
 from pathlib import Path
 from uuid import uuid4
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from google import genai
 from pydantic import BaseModel
 
+from ai_limits import AI_TIMEOUT_SECONDS, FALLBACK_NOTICES, call_with_timeout, classify_error
 from fallback import safe_generate
 from mock_data import get_mock_conversation, get_mock_materials, save_mock_turn
 from navigation import find_destination, is_navigation_question
@@ -33,7 +37,22 @@ app.add_middleware(
     allow_origins=["http://localhost:3000"],
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Response-Time-Ms"],
 )
+
+logger = logging.getLogger("backend-ai")
+
+
+@app.middleware("http")
+async def add_response_time_header(request: Request, call_next):
+    """סיפור 79: מדידת זמן תגובה לכל בקשה - נשלח בכותרת X-Response-Time-Ms."""
+    start = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    response.headers["X-Response-Time-Ms"] = f"{elapsed_ms:.0f}"
+    if elapsed_ms > AI_TIMEOUT_SECONDS * 1000:
+        logger.warning("Slow response: %s %.0f ms", request.url.path, elapsed_ms)
+    return response
 
 
 @app.get("/health")
@@ -56,9 +75,12 @@ def _get_gemini_client() -> genai.Client:
 def ask_gemini(question: str) -> str:
     """קריאה ל-Google AI. מיובא כאן כדי שהבדיקות יוכלו לרוץ גם בלי מפתח."""
     client = _get_gemini_client()
-    response = client.models.generate_content(
-        model=os.environ.get("GOOGLE_AI_MODEL", "gemini-2.5-flash"),
-        contents=question,
+    # סיפור 79: מחכים לתשובה לכל היותר 5 שניות
+    response = call_with_timeout(
+        lambda: client.models.generate_content(
+            model=os.environ.get("GOOGLE_AI_MODEL", "gemini-2.5-flash"),
+            contents=question,
+        )
     )
     return (response.text or "").strip()
 
@@ -99,6 +121,8 @@ class ChatResponse(BaseModel):
     answer: str
     reply: str
     examples: list[str] = []
+    fallback: bool = False
+    fallback_reason: str | None = None
 
 
 @app.post("/api/ai/chat", response_model=ChatResponse)
@@ -158,18 +182,22 @@ def ai_chat(req: ChatRequest):
         f"שאלה חדשה של הסטודנט: {incoming_message}"
     )
 
+    is_fallback = False
+    fallback_reason = None
     try:
         raw_text = ask_gemini(prompt)
         if not raw_text:
             raise RuntimeError("Empty response from Gemini")
     except HTTPException:
         raise
-    except Exception:
-        # Fallback במקרה של עומס/חוסר זמינות זמנית בשרתי Gemini (למשל 503)
+    except Exception as error:
+        # Fallback במקרה של עומס, חריגה מזמן התגובה או מ-Rate Limit (סיפורים 45, 79)
+        is_fallback = True
+        fallback_reason = classify_error(error)
         raw_text = (
             f"התקבלה שאלתך: \"{incoming_message}\".\n"
-            "כרגע שירות המודל החיצוני חווה עומס זמני, ולכן מוצגת תשובת גיבוי לימודית "
-            "(הקשר השיחה וחומרי הקורס נשמרים כרגיל).\n"
+            f"{FALLBACK_NOTICES[fallback_reason]} "
+            "בינתיים מוצגת תשובת גיבוי לימודית (הקשר השיחה וחומרי הקורס נשמרים כרגיל).\n"
             "- דוגמה 1: פירוק המושג המרכזי לשלבים פשוטים והגדרות בסיסיות.\n"
             "- דוגמה 2: יישום הרעיון על קלט קטן וברור לפני בדיקת מקרי קצה."
         )
@@ -194,6 +222,8 @@ def ai_chat(req: ChatRequest):
         answer=raw_text,
         reply=raw_text,
         examples=examples,
+        fallback=is_fallback,
+        fallback_reason=fallback_reason,
     )
 
 
@@ -220,6 +250,23 @@ class LogicalError(BaseModel):
     fix_hint: str = ""
 
 
+# סיפור 71: הבהרה שמצורפת לכל משוב - המשוב אינו ציון רשמי
+FEEDBACK_DISCLAIMER = (
+    "משוב אוטומטי לצורכי למידה בלבד ואינו מהווה ציון רשמי או תחליף לבדיקת המתרגל."
+)
+
+# סיפור 71: משוב לא כולל ציון או ניקוד. משפטים כאלה מסוננים מהתשובה.
+_GRADING_PATTERN = re.compile(
+    r"ציון|ניקוד|\d+\s*נקודות|\b\d{1,3}\s*/\s*(?:10|100)\b|\bscore\b|\bgrade\b",
+    re.IGNORECASE,
+)
+
+
+def remove_grading(items: list[str]) -> list[str]:
+    """מסיר מהרשימה כל משפט שנותן ציון, ניקוד או הערכה מספרית."""
+    return [item for item in items if not _GRADING_PATTERN.search(item)]
+
+
 class FeedbackResponse(BaseModel):
     user_id: str
     course_id: str | None = None
@@ -229,6 +276,8 @@ class FeedbackResponse(BaseModel):
     improvement_suggestions: list[str]
     is_logical_valid: bool
     is_fallback: bool = False
+    fallback_reason: str | None = None
+    disclaimer: str = FEEDBACK_DISCLAIMER
 
 
 def _extract_json_block(text: str) -> dict:
@@ -300,7 +349,11 @@ def ai_feedback(
         "  ],\n"
         '  "improvement_suggestions": ["הצעה לשיפור 1"]\n'
         "}\n"
-        "אם אין טעויות לוגיות, החזר רשימה ריקה עבור logical_errors."
+        "אם אין טעויות לוגיות, החזר רשימה ריקה עבור logical_errors.\n"
+        "בשדה improvement_suggestions כתבי 2 עד 4 המלצות מעשיות וקונקרטיות לשיפור הפתרון: "
+        "כל המלצה מתחילה בפועל (למשל 'הוסיפי', 'בדקי', 'פצלי') ומתייחסת לחלק מסוים בפתרון.\n"
+        "אסור לתת ציון, ניקוד או הערכה מספרית, ואסור לכתוב אם הפתרון 'עובר' או 'נכשל' - "
+        "זהו משוב לימודי בלבד."
         f"{assignment_line}{materials_text}\n"
         f"השאלה:\n{question_text}\n\n"
         f"פתרון הסטודנטית:\n{solution_text}"
@@ -310,11 +363,11 @@ def ai_feedback(
         raw_text = ask_gemini(prompt)
         parsed = _extract_json_block(raw_text)
 
-        positive_points = [
+        positive_points = remove_grading([
             str(item).strip()
             for item in parsed.get("positive_points", [])
             if str(item).strip()
-        ] or ["הפתרון מנסה להתמודד ישירות עם דרישות השאלה"]
+        ]) or ["הפתרון מנסה להתמודד ישירות עם דרישות השאלה"]
 
         raw_errors = parsed.get("logical_errors", [])
         logical_errors: list[LogicalError] = []
@@ -332,11 +385,11 @@ def ai_feedback(
                         )
                     )
 
-        improvement_suggestions = [
+        improvement_suggestions = remove_grading([
             str(item).strip()
             for item in parsed.get("improvement_suggestions", [])
             if str(item).strip()
-        ] or ["מומלץ לבדוק מקרי קצה ולאמת כל שלב מול הגדרות השאלה"]
+        ]) or ["מומלץ לבדוק מקרי קצה ולאמת כל שלב מול הגדרות השאלה"]
 
         return FeedbackResponse(
             user_id=str(current_user.get("user_id", "")),
@@ -350,7 +403,8 @@ def ai_feedback(
         )
     except HTTPException:
         raise
-    except Exception:
+    except Exception as error:
+        reason = classify_error(error)  # סיפור 79: timeout / rate_limit / unavailable
         return FeedbackResponse(
             user_id=str(current_user.get("user_id", "")),
             course_id=req.course_id,
@@ -358,8 +412,10 @@ def ai_feedback(
             positive_points=["התקבל ניסיון פתרון מסודר המכוון לשאלה"],
             logical_errors=[],
             improvement_suggestions=[
-                "כרגע שירות ה-AI במצב גיבוי; מומלץ לבדוק מקרי קצה ותנאי עצירה/הנחות בסיס ידנית"
+                FALLBACK_NOTICES[reason],
+                "בינתיים מומלץ לבדוק מקרי קצה ותנאי עצירה/הנחות בסיס ידנית",
             ],
             is_logical_valid=True,
             is_fallback=True,
+            fallback_reason=reason,
         )
