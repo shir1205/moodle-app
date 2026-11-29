@@ -286,7 +286,9 @@ async def submit_or_replace_solution(
     user: dict = Depends(get_authenticated_user),
 ):
     ensure_db()
-    assign_res = supabase.table("assignments").select("*").eq("id", assignment_id).execute()
+    deadline_check_started = time.perf_counter()
+    assign_res = supabase.table("assignments").select("status, due_date").eq("id", assignment_id).execute()
+    print(f"[deadline-query] {(time.perf_counter() - deadline_check_started) * 1000:.1f} ms", flush=True)
     if not assign_res.data:
         raise HTTPException(status_code=404, detail="המטלה לא נמצאה.")
 
@@ -296,7 +298,11 @@ async def submit_or_replace_solution(
 
     now_utc = datetime.now(timezone.utc)
     due_utc = datetime.fromisoformat(assignment["due_date"].replace("Z", "+00:00"))
-    if now_utc > due_utc:
+
+    deadline_passed = now_utc > due_utc
+    elapsed_ms = (time.perf_counter() - deadline_check_started) * 1000
+    print(f"[deadline-check] {elapsed_ms:.1f} ms", flush=True)
+    if deadline_passed:
         raise HTTPException(status_code=403, detail="מועד ההגשה חלף. אזור ההעלאה ננעל.")
 
     safe_name = file.filename or "submission.bin"
