@@ -86,10 +86,6 @@ def health():
     return {"service": "backend-core", "status": "ok"}
 
 
-@app.post("/test-write")
-def test_write(message: str = "hello from CampuScope"):
-    result = get_supabase().table("infra_test").insert({"message": message}).execute()
-    return {"saved": result.data}
 
 
 # ---------------------------------------------------------------------------
