@@ -77,15 +77,8 @@ export const Navbar: React.FC = () => {
       return [
         { to: '/courses', label: 'הקורסים שלי' },
         { to: '/lecturer/grading', label: 'בדיקת מטלות' },
-        { to: '/lecturer/dashboard', label: 'לוח מחוונים' },
-        { to: '/lecturer/at-risk', label: 'סטודנטים בסיכון' },
-        { to: '/notifications', label: 'התראות' },
-      ];
-    }
-    if (role === ROLES.TA) {
-      return [
-        { to: '/courses', label: 'הקורסים שלי' },
-        { to: '/lecturer/grading', label: 'בדיקת מטלות' },
+        { to: '/lecturer/dashboard', label: 'דאשבורד הקורס' },
+        { to: '/lecturer/at-risk', label: 'נורות אזהרה' },
         { to: '/notifications', label: 'התראות' },
       ];
     }
@@ -95,7 +88,7 @@ export const Navbar: React.FC = () => {
         { to: '/admin/create-course', label: 'פתיחת קורס חדש' },
         { to: '/admin/users', label: 'ניהול משתמשים וקורסים' },
         { to: '/admin/control', label: 'בקרת אנליטיקה' },
-        { to: '/admin/audit', label: 'יומן ביקורת' },
+        { to: '/admin/audit', label: 'יומן פעולות' },
         { to: '/notifications', label: 'התראות' },
       ];
     }
