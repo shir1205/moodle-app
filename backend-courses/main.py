@@ -306,7 +306,11 @@ def create_assignment(assignment: AssignmentCreate, user: dict = Depends(get_cur
     payload["due_date"] = due_utc.isoformat()
     payload["created_by"] = user["user_id"]
 
-    res = supabase.table("assignments").insert(payload).execute()
+    try:
+        res = supabase.table("assignments").insert(payload).execute()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Unable to save assignment") from exc
+
     return res.data[0]
 
 
