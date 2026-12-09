@@ -8,7 +8,7 @@ import { User } from '../types';
 import { UserRole } from '../config/constants';
 import { AuthService } from '../services/authService';
 import { NotificationService } from '../services/notificationService';
-import { authFetch } from '../services/apiClient';
+import { authFetch, getAuthToken } from '../services/apiClient';
 
 interface AuthContextType {
   currentUser: User | null;
@@ -86,11 +86,22 @@ useEffect(() => {
 
     let isMounted = true;
     const syncFromBackend = () => {
-      NotificationService.fetchNotifications(currentUser.id).then((fetched) => {
-        if (isMounted) {
-          setUnreadCount(fetched.filter((n) => !n.isRead).length);
-        }
-      });
+      if (!getAuthToken()) {
+        refreshUnreadCount();
+        return;
+      }
+      NotificationService.fetchNotifications(currentUser.id)
+        .then((fetched) => {
+          if (isMounted) {
+            setUnreadCount(fetched.filter((n) => !n.isRead).length);
+          }
+        })
+        .catch((err) => {
+          console.warn('Failed to sync unread notifications from backend:', err);
+          if (isMounted) {
+            setUnreadCount(0);
+          }
+        });
     };
 
     syncFromBackend();

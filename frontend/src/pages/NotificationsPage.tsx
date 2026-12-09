@@ -3,11 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { NotificationService } from '../services/notificationService';
+import { getAuthToken } from '../services/apiClient';
 import { Notification, NotificationPreference, NotificationType } from '../types';
 import { EmptyState } from '../components/common/EmptyState';
 import {
@@ -22,6 +23,8 @@ import {
   Mail,
   Sliders,
   CheckCircle2,
+  Loader2,
+  RefreshCw,
 } from 'lucide-react';
 
 export const NotificationsPage: React.FC = () => {
@@ -32,18 +35,23 @@ export const NotificationsPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'center' | 'preferences'>('center');
   const [filterType, setFilterType] = useState<'all' | 'unread'>('all');
 
-  // Notifications state
+  // Notifications state (avoid seeding mock data when authenticated with JWT)
   const [notifications, setNotifications] = useState<Notification[]>(() =>
-    currentUser ? NotificationService.getNotifications(currentUser.id) : []
+    currentUser && !getAuthToken() ? NotificationService.getNotifications(currentUser.id) : []
   );
   const [unreadNotifications, setUnreadNotifications] = useState<Notification[] | null>(null);
+  const [isLoadingNotifications, setIsLoadingNotifications] = useState<boolean>(() =>
+    Boolean(currentUser && getAuthToken())
+  );
+  const [notificationsError, setNotificationsError] = useState<string | null>(null);
+  const [isMarkingAll, setIsMarkingAll] = useState(false);
 
   // Preferences state
   const [prefs, setPrefs] = useState<NotificationPreference>(() =>
-    currentUser
+    currentUser && !getAuthToken()
       ? NotificationService.getPreferences(currentUser.id)
       : {
-          userId: '',
+          userId: currentUser?.id ?? '',
           gradeInApp: true,
           gradeEmail: true,
           aiFeedbackInApp: true,
@@ -56,67 +64,107 @@ export const NotificationsPage: React.FC = () => {
           lecturerMessageEmail: true,
         }
   );
+  const [isLoadingPrefs, setIsLoadingPrefs] = useState<boolean>(() =>
+    Boolean(currentUser && getAuthToken())
+  );
+  const [prefsError, setPrefsError] = useState<string | null>(null);
   const [isSavingPrefs, setIsSavingPrefs] = useState(false);
+
+  const loadNotifications = useCallback(async () => {
+    if (!currentUser) return;
+    setIsLoadingNotifications(true);
+    setNotificationsError(null);
+    try {
+      const fetched = await NotificationService.fetchNotifications(currentUser.id);
+      setNotifications(fetched);
+      if (filterType === 'unread') {
+        const unreadOnly = await NotificationService.fetchNotifications(currentUser.id, false);
+        setUnreadNotifications(unreadOnly);
+      } else {
+        setUnreadNotifications(null);
+      }
+      refreshUnreadCount();
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'לא ניתן לטעון את ההתראות מהשרת כרגע';
+      setNotificationsError(message);
+      setNotifications([]);
+      setUnreadNotifications(null);
+    } finally {
+      setIsLoadingNotifications(false);
+    }
+  }, [currentUser, filterType, refreshUnreadCount]);
+
+  const loadPreferences = useCallback(async () => {
+    if (!currentUser) return;
+    setIsLoadingPrefs(true);
+    setPrefsError(null);
+    try {
+      const fetchedPrefs = await NotificationService.fetchPreferences(currentUser.id);
+      setPrefs(fetchedPrefs);
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'לא ניתן לטעון את העדפות ההתראה מהשרת כרגע';
+      setPrefsError(message);
+    } finally {
+      setIsLoadingPrefs(false);
+    }
+  }, [currentUser]);
 
   // Sync notifications and preferences from backend-core (Supabase) on mount or user switch
   useEffect(() => {
     if (!currentUser) return;
-    let isMounted = true;
-    setUnreadNotifications(null);
+    loadNotifications();
+  }, [currentUser?.id, filterType, loadNotifications]);
 
-    NotificationService.fetchNotifications(currentUser.id).then((fetched) => {
-      if (isMounted) {
-        setNotifications(fetched);
-        refreshUnreadCount();
-      }
-    });
-
-    NotificationService.fetchPreferences(currentUser.id).then((fetchedPrefs) => {
-      if (isMounted) {
-        setPrefs(fetchedPrefs);
-      }
-    });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [currentUser?.id]);
-
-  // Fetch server-filtered unread notifications when switching to the "unread" filter
   useEffect(() => {
-    if (!currentUser || filterType !== 'unread') return;
-    let isMounted = true;
-
-    NotificationService.fetchNotifications(currentUser.id, false).then((fetched) => {
-      if (isMounted) {
-        setUnreadNotifications(fetched);
-      }
-    });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [currentUser?.id, filterType]);
+    if (!currentUser) return;
+    loadPreferences();
+  }, [currentUser?.id, loadPreferences]);
 
   const filteredNotifications =
     filterType === 'unread'
       ? (unreadNotifications ?? notifications.filter((n) => !n.isRead))
       : notifications;
 
-  const handleMarkAllAsRead = () => {
-    if (!currentUser) return;
-    NotificationService.markAllAsRead(currentUser.id);
-    setNotifications(NotificationService.getNotifications(currentUser.id));
-    setUnreadNotifications([]);
-    refreshUnreadCount();
-    showToast('כל ההתראות סומנו כנקראו', 'success');
+  const handleMarkAllAsRead = async () => {
+    if (!currentUser || isMarkingAll) return;
+    setIsMarkingAll(true);
+    try {
+      await NotificationService.markAllAsRead(currentUser.id);
+      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      setUnreadNotifications([]);
+      refreshUnreadCount();
+      showToast('כל ההתראות סומנו כנקראו', 'success');
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message ? err.message : 'שגיאה בסימון ההתראות כנקראו';
+      showToast(message, 'error');
+    } finally {
+      setIsMarkingAll(false);
+    }
   };
 
-  const handleNotificationClick = (n: Notification) => {
-    NotificationService.markAsRead(n.id);
-    refreshUnreadCount();
-    setNotifications(currentUser ? NotificationService.getNotifications(currentUser.id) : []);
-    setUnreadNotifications((prev) => (prev ? prev.filter((item) => item.id !== n.id) : prev));
+  const handleNotificationClick = async (n: Notification) => {
+    if (!n.isRead) {
+      try {
+        await NotificationService.markAsRead(n.id);
+        setNotifications((prev) =>
+          prev.map((item) => (item.id === n.id ? { ...item, isRead: true } : item))
+        );
+        setUnreadNotifications((prev) => (prev ? prev.filter((item) => item.id !== n.id) : prev));
+        refreshUnreadCount();
+      } catch (err) {
+        const message =
+          err instanceof Error && err.message ? err.message : 'שגיאה בעדכון סטטוס ההתראה';
+        showToast(message, 'error');
+        return;
+      }
+    }
 
     if (n.link) {
       navigate(n.link);
@@ -136,7 +184,9 @@ export const NotificationsPage: React.FC = () => {
       showToast('העדפות ההתראה נשמרו בהצלחה!', 'success');
     } catch (err) {
       console.error('Failed to save preferences:', err);
-      showToast('שגיאה בשמירת העדפות ההתראה', 'error');
+      const message =
+        err instanceof Error && err.message ? err.message : 'שגיאה בשמירת העדפות ההתראה';
+      showToast(message, 'error');
     } finally {
       setIsSavingPrefs(false);
     }
@@ -175,13 +225,14 @@ export const NotificationsPage: React.FC = () => {
         </div>
 
         {/* Action button if in Center tab */}
-        {activeTab === 'center' && notifications.some((n) => !n.isRead) && (
+        {activeTab === 'center' && !notificationsError && notifications.some((n) => !n.isRead) && (
           <button
             onClick={handleMarkAllAsRead}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 transition-colors shadow-sm shrink-0"
+            disabled={isMarkingAll}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 transition-colors shadow-sm shrink-0 disabled:opacity-50"
           >
             <CheckCheck className="w-4 h-4 text-indigo-600" />
-            <span>סמן הכל כנקרא</span>
+            <span>{isMarkingAll ? 'מסמן...' : 'סמן הכל כנקרא'}</span>
           </button>
         )}
       </div>
@@ -239,7 +290,32 @@ export const NotificationsPage: React.FC = () => {
           </div>
 
           {/* Notifications List */}
-          {filteredNotifications.length === 0 ? (
+          {isLoadingNotifications ? (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-12 text-center space-y-3">
+              <Loader2 className="w-7 h-7 animate-spin text-indigo-600 mx-auto" />
+              <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+                טוען התראות מהשרת...
+              </p>
+            </div>
+          ) : notificationsError ? (
+            <div className="p-8 rounded-2xl bg-rose-50/70 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-center space-y-3">
+              <AlertTriangle className="w-8 h-8 text-rose-600 mx-auto" />
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-rose-900 dark:text-rose-100">
+                  שגיאה בטעינת ההתראות
+                </h3>
+                <p className="text-xs text-rose-700 dark:text-rose-300">{notificationsError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={loadNotifications}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>נסה שוב</span>
+              </button>
+            </div>
+          ) : filteredNotifications.length === 0 ? (
             <EmptyState
               icon={Bell}
               title={filterType === 'unread' ? 'אין התראות שלא נקראו' : 'אין התראות במערכת'}
@@ -318,7 +394,36 @@ export const NotificationsPage: React.FC = () => {
       )}
 
       {/* S4-T2: NOTIFICATION PREFERENCES TABLE */}
-      {activeTab === 'preferences' && (
+      {activeTab === 'preferences' && isLoadingPrefs && (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-12 text-center space-y-3">
+          <Loader2 className="w-7 h-7 animate-spin text-indigo-600 mx-auto" />
+          <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+            טוען העדפות התראה...
+          </p>
+        </div>
+      )}
+
+      {activeTab === 'preferences' && !isLoadingPrefs && prefsError && (
+        <div className="p-8 rounded-2xl bg-rose-50/70 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-center space-y-3">
+          <AlertTriangle className="w-8 h-8 text-rose-600 mx-auto" />
+          <div className="space-y-1">
+            <h3 className="text-base font-bold text-rose-900 dark:text-rose-100">
+              שגיאה בטעינת העדפות ההתראה
+            </h3>
+            <p className="text-xs text-rose-700 dark:text-rose-300">{prefsError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={loadPreferences}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>נסה שוב</span>
+          </button>
+        </div>
+      )}
+
+      {activeTab === 'preferences' && !isLoadingPrefs && !prefsError && (
         <form onSubmit={handleSavePreferences} className="space-y-6">
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-sm space-y-4">
             <div>

@@ -12,7 +12,9 @@ import { Notification, NotificationPreference, NotificationType } from '../types
 import { StorageService } from './storage';
 import { SEED_NOTIFICATIONS, SEED_PREFERENCES } from '../data/seedData';
 import { NOTIFICATION_CONFIG } from '../config/constants';
-import { authFetch, getAuthToken } from './apiClient';
+import { authFetch, authFetchOrThrow, extractApiErrorMessage, getAuthToken } from './apiClient';
+
+const SEED_NOTIFICATION_IDS = new Set(SEED_NOTIFICATIONS.map((n) => n.id));
 
 interface BackendNotification {
   id: number | string;
@@ -98,98 +100,129 @@ export class NotificationService {
   /**
    * Fetch notifications for a user from backend-core (Supabase) and sync local cache.
    * Supports optional server-side is_read filtering.
-   * Falls back silently to localStorage if the user has no JWT or backend is unavailable.
+   * When a JWT token is present, server/auth/network errors are thrown explicitly in Hebrew
+   * instead of falling back silently to seedData.
    */
   static async fetchNotifications(userId: string, isRead?: boolean): Promise<Notification[]> {
-    this.init();
     const filterLocal = (items: Notification[]) =>
       isRead === undefined ? items : items.filter((n) => n.isRead === isRead);
 
     if (!getAuthToken()) {
+      this.init();
       return filterLocal(this.getNotifications(userId));
     }
 
-    try {
-      const endpoint =
-        isRead === undefined ? '/notifications/' : `/notifications/?is_read=${isRead}`;
-      const response = await authFetch(endpoint, {
-        method: 'GET',
-      });
+    const endpoint =
+      isRead === undefined ? '/notifications/' : `/notifications/?is_read=${isRead}`;
+    const response = await authFetchOrThrow(
+      endpoint,
+      { method: 'GET' },
+      'לא ניתן לטעון את ההתראות מהשרת כרגע — בדוק שהשרת פעיל ונסה שוב'
+    );
 
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const rows: unknown = await response.json();
-      if (!Array.isArray(rows)) {
-        throw new Error('Unexpected response format from /notifications/');
-      }
-
-      const mapped = (rows as BackendNotification[]).map((row) => this.mapFromBackend(row));
-
-      const all = StorageService.get<Notification[]>(StorageService.keys.NOTIFICATIONS, []);
-      const localOnly = all.filter(
-        (n) =>
-          n.userId === userId &&
-          !/^\d+$/.test(n.id) &&
-          (isRead === undefined || n.isRead === isRead)
+    if (!response.ok) {
+      throw new Error(
+        await extractApiErrorMessage(response, 'שגיאה בטעינת ההתראות מהשרת', {
+          unauthorized: 'פג תוקף ההתחברות — יש להתחבר מחדש כדי לצפות בהתראות',
+          forbidden: 'אין לך הרשאה לצפות בהתראות אלו',
+        })
       );
-      const mergedForUser = [...mapped, ...localOnly].sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
-
-      // Update full localStorage cache only when fetching unfiltered notifications
-      if (isRead === undefined) {
-        const otherUsers = all.filter((n) => n.userId !== userId);
-        StorageService.set(StorageService.keys.NOTIFICATIONS, [...mergedForUser, ...otherUsers]);
-      }
-
-      return mergedForUser;
-    } catch (error) {
-      console.warn('Backend notifications unavailable, using local cache:', error);
-      return filterLocal(this.getNotifications(userId));
     }
+
+    const rows: unknown = await response.json();
+    if (!Array.isArray(rows)) {
+      throw new Error('התקבלה תגובה לא תקינה משרת ההתראות');
+    }
+
+    const mapped = (rows as BackendNotification[]).map((row) => this.mapFromBackend(row));
+
+    const all = StorageService.get<Notification[]>(StorageService.keys.NOTIFICATIONS, []);
+    const localOnly = all.filter(
+      (n) =>
+        n.userId === userId &&
+        !SEED_NOTIFICATION_IDS.has(n.id) &&
+        !/^\d+$/.test(n.id) &&
+        (isRead === undefined || n.isRead === isRead)
+    );
+    const mergedForUser = [...mapped, ...localOnly].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    // Update full localStorage cache only when fetching unfiltered notifications
+    if (isRead === undefined) {
+      const otherUsers = all.filter((n) => n.userId !== userId && !SEED_NOTIFICATION_IDS.has(n.id));
+      StorageService.set(StorageService.keys.NOTIFICATIONS, [...mergedForUser, ...otherUsers]);
+    }
+
+    return mergedForUser;
   }
 
   static getNotifications(userId: string): Notification[] {
-    this.init();
+    if (!getAuthToken()) {
+      this.init();
+    }
     const all = StorageService.get<Notification[]>(StorageService.keys.NOTIFICATIONS, []);
     return all
-      .filter((n) => n.userId === userId)
+      .filter((n) => n.userId === userId && (!getAuthToken() || !SEED_NOTIFICATION_IDS.has(n.id)))
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
   static getUnreadCount(userId: string): number {
-    this.init();
+    if (!getAuthToken()) {
+      this.init();
+    }
     const all = StorageService.get<Notification[]>(StorageService.keys.NOTIFICATIONS, []);
-    return all.filter((n) => n.userId === userId && !n.isRead).length;
+    return all.filter(
+      (n) => n.userId === userId && !n.isRead && (!getAuthToken() || !SEED_NOTIFICATION_IDS.has(n.id))
+    ).length;
   }
 
-  static markAsRead(notificationId: string): void {
-    this.init();
+  static async markAsRead(notificationId: string): Promise<void> {
+    if (getAuthToken() && /^\d+$/.test(notificationId)) {
+      const response = await authFetchOrThrow(
+        `/notifications/${notificationId}/read`,
+        { method: 'PATCH' },
+        'לא ניתן לעדכן את סטטוס ההתראה מול השרת כרגע'
+      );
+      if (!response.ok) {
+        throw new Error(
+          await extractApiErrorMessage(response, 'שגיאה בסימון ההתראה כנקראה', {
+            unauthorized: 'פג תוקף ההתחברות — יש להתחבר מחדש כדי לעדכן התראה',
+            forbidden: 'אין לך הרשאה לעדכן התראה זו',
+          })
+        );
+      }
+    } else if (!getAuthToken()) {
+      this.init();
+    }
+
     const all = StorageService.get<Notification[]>(StorageService.keys.NOTIFICATIONS, []);
     const updated = all.map((n) => (n.id === notificationId ? { ...n, isRead: true } : n));
     StorageService.set(StorageService.keys.NOTIFICATIONS, updated);
-
-    // Sync to Supabase only when ID is a numeric backend (int8) record and user has JWT
-    if (/^\d+$/.test(notificationId) && getAuthToken()) {
-      authFetch(`/notifications/${notificationId}/read`, {
-        method: 'PATCH',
-      }).catch((err) => console.warn('Failed to sync markAsRead to backend:', err));
-    }
   }
 
-  static markAllAsRead(userId: string): void {
-    this.init();
+  static async markAllAsRead(userId: string): Promise<void> {
+    if (getAuthToken()) {
+      const response = await authFetchOrThrow(
+        '/notifications/read-all',
+        { method: 'PATCH' },
+        'לא ניתן לסמן את כל ההתראות כנקראו מול השרת כרגע'
+      );
+      if (!response.ok) {
+        throw new Error(
+          await extractApiErrorMessage(response, 'שגיאה בסימון כל ההתראות כנקראו', {
+            unauthorized: 'פג תוקף ההתחברות — יש להתחבר מחדש כדי לעדכן התראות',
+            forbidden: 'אין לך הרשאה לעדכן התראות אלו',
+          })
+        );
+      }
+    } else {
+      this.init();
+    }
+
     const all = StorageService.get<Notification[]>(StorageService.keys.NOTIFICATIONS, []);
     const updated = all.map((n) => (n.userId === userId ? { ...n, isRead: true } : n));
     StorageService.set(StorageService.keys.NOTIFICATIONS, updated);
-
-    if (getAuthToken()) {
-      authFetch('/notifications/read-all', {
-        method: 'PATCH',
-      }).catch((err) => console.warn('Failed to sync markAllAsRead to backend:', err));
-    }
   }
 
   static getPreferences(userId: string): NotificationPreference {
@@ -231,47 +264,59 @@ export class NotificationService {
 
   /**
    * Fetch notification preferences from backend-core (Supabase) and sync local cache.
+   * When a JWT token is present, throws explicit Hebrew errors on 401/403/500/network failures.
    */
   static async fetchPreferences(userId: string): Promise<NotificationPreference> {
-    this.init();
     if (!getAuthToken()) {
+      this.init();
       return this.getPreferences(userId);
     }
 
-    try {
-      const response = await authFetch('/notifications/preferences', {
-        method: 'GET',
-      });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const row = (await response.json()) as BackendNotificationPreference;
-      const mapped = this.mapPreferencesFromBackend(row);
-      this.updatePreferences(mapped);
-      return mapped;
-    } catch (error) {
-      console.warn('Backend preferences unavailable, using local cache:', error);
-      return this.getPreferences(userId);
+    const response = await authFetchOrThrow(
+      '/notifications/preferences',
+      { method: 'GET' },
+      'לא ניתן לטעון את העדפות ההתראה מהשרת כרגע'
+    );
+    if (!response.ok) {
+      throw new Error(
+        await extractApiErrorMessage(response, 'שגיאה בטעינת העדפות ההתראה מהשרת', {
+          unauthorized: 'פג תוקף ההתחברות — יש להתחבר מחדש כדי לצפות בהעדפות ההתראה',
+          forbidden: 'אין לך הרשאה לצפות בהעדפות התראה אלו',
+        })
+      );
     }
+    const row = (await response.json()) as BackendNotificationPreference;
+    const mapped = this.mapPreferencesFromBackend(row);
+    this.updatePreferences(mapped);
+    return mapped;
   }
 
   /**
    * Save notification preferences to backend-core (Supabase) and sync local cache.
    */
   static async savePreferences(newPref: NotificationPreference): Promise<NotificationPreference> {
-    this.init();
     if (!getAuthToken()) {
+      this.init();
       this.updatePreferences(newPref);
       return newPref;
     }
 
-    const response = await authFetch('/notifications/preferences', {
-      method: 'PUT',
-      body: JSON.stringify(this.mapPreferencesToBackend(newPref)),
-    });
+    const response = await authFetchOrThrow(
+      '/notifications/preferences',
+      {
+        method: 'PUT',
+        body: JSON.stringify(this.mapPreferencesToBackend(newPref)),
+      },
+      'לא ניתן לשמור את העדפות ההתראה מול השרת כרגע'
+    );
 
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
+      throw new Error(
+        await extractApiErrorMessage(response, 'שגיאה בשמירת העדפות ההתראה', {
+          unauthorized: 'פג תוקף ההתחברות — יש להתחבר מחדש כדי לשמור העדפות',
+          forbidden: 'אין לך הרשאה לשמור העדפות התראה אלו',
+        })
+      );
     }
 
     const row = (await response.json()) as BackendNotificationPreference;
@@ -291,37 +336,32 @@ export class NotificationService {
     courseId?: string;
     link?: string;
   }): Promise<Notification> {
-    this.init();
     if (!getAuthToken()) {
       throw new Error('יש להתחבר לחשבון מרצה מאומת כדי לשלוח הודעת עידוד');
     }
 
-    const response = await authFetch('/notifications/encouragement', {
-      method: 'POST',
-      body: JSON.stringify({
-        student_id: params.studentId,
-        title: params.title,
-        message: params.message,
-        course_id: params.courseId ?? null,
-        link: params.link ?? null,
-      }),
-    });
+    const response = await authFetchOrThrow(
+      '/notifications/encouragement',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          student_id: params.studentId,
+          title: params.title,
+          message: params.message,
+          course_id: params.courseId ?? null,
+          link: params.link ?? null,
+        }),
+      },
+      'לא ניתן להתחבר לשרת לצורך שליחת הודעת העידוד'
+    );
 
     if (!response.ok) {
-      let detail = `שגיאת שרת (${response.status})`;
-      try {
-        const errorBody = await response.json();
-        if (typeof errorBody?.detail === 'string' && errorBody.detail.trim()) {
-          detail = errorBody.detail;
-        } else if (Array.isArray(errorBody?.detail) && errorBody.detail.length > 0) {
-          detail = errorBody.detail
-            .map((item: { msg?: string }) => item?.msg || 'קלט לא תקין')
-            .join(', ');
-        }
-      } catch {
-        // Keep default HTTP status message if response body is not JSON
-      }
-      throw new Error(detail);
+      throw new Error(
+        await extractApiErrorMessage(response, 'שגיאה בשליחת הודעת העידוד', {
+          unauthorized: 'פג תוקף ההתחברות — יש להתחבר מחדש כדי לשלוח הודעת עידוד',
+          forbidden: 'אין לך הרשאה לשלוח הודעת עידוד (מיועד למרצה או מנהל בלבד)',
+        })
+      );
     }
 
     const saved = (await response.json()) as BackendNotification;
@@ -436,31 +476,30 @@ export class NotificationService {
     todayTotal: number;
     todayEmail: number;
     todayInApp: number;
-    emailSuccessRate: number;
+    emailSuccessRate: number | null;
   } {
-    this.init();
-    const all = StorageService.get<Notification[]>(StorageService.keys.NOTIFICATIONS, []);
+    const all = this.getAllNotificationsLog();
     const today = new Date().toISOString().slice(0, 10);
     const todayNotifs = all.filter((n) => n.createdAt.startsWith(today));
 
-    const total = todayNotifs.length || all.length; // fallback to all if seeded on different date
-    const emails = all.filter((n) => n.channel === 'both' || n.emailStatus !== undefined);
+    const total = todayNotifs.length;
+    const emails = todayNotifs.filter((n) => n.channel === 'both' || n.emailStatus !== undefined);
     const delivered = emails.filter((n) => n.emailStatus === 'delivered');
     const successRate =
-      emails.length > 0 ? Math.round((delivered.length / emails.length) * 100) : 98;
+      emails.length > 0 ? Math.round((delivered.length / emails.length) * 100) : null;
 
     return {
-      todayTotal: Math.max(total, 14),
-      todayEmail: Math.max(emails.length, 9),
-      todayInApp: Math.max(total, 14),
+      todayTotal: total,
+      todayEmail: emails.length,
+      todayInApp: total,
       emailSuccessRate: successRate,
     };
   }
 
   static getAllNotificationsLog(): Notification[] {
-    this.init();
-    return StorageService.get<Notification[]>(StorageService.keys.NOTIFICATIONS, []).sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
+    const all = StorageService.get<Notification[]>(StorageService.keys.NOTIFICATIONS, []);
+    return all
+      .filter((n) => !SEED_NOTIFICATION_IDS.has(n.id))
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 }

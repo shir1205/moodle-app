@@ -14,7 +14,7 @@ import { AssignmentService } from './assignmentService';
 import { AuthService } from './authService';
 import { SEED_SYSTEM_SETTINGS } from '../data/seedData';
 import { ANALYTICS_TARGETS } from '../config/constants';
-import { authFetch, getAuthToken } from './apiClient';
+import { authFetchOrThrow, extractApiErrorMessage, getAuthToken } from './apiClient';
 
 interface BackendAtRiskStudent {
   student_id: string;
@@ -257,12 +257,7 @@ export class AnalyticsService {
       return { range: bin.label, count };
     });
 
-    const weeklySubmissionTrends = [
-      { week: 'שבוע 1', count: 18, totalExpected: 20 },
-      { week: 'שבוע 2', count: 17, totalExpected: 20 },
-      { week: 'שבוע 3', count: 19, totalExpected: 20 },
-      { week: 'שבוע 4', count: 15, totalExpected: 20 },
-    ];
+    const weeklySubmissionTrends: Array<{ week: string; count: number; totalExpected: number }> = [];
 
     const atRiskStudents = this.getAtRiskStudents(courseId);
 
@@ -395,26 +390,24 @@ export class AnalyticsService {
       courseId && courseId !== 'all'
         ? `?course_id=${encodeURIComponent(courseId)}`
         : '';
-    const response = await authFetch(`/analytics/at-risk${query}`, {
-      method: 'GET',
-    });
+    const response = await authFetchOrThrow(
+      `/analytics/at-risk${query}`,
+      { method: 'GET' },
+      'לא ניתן להתחבר לשרת האנליטיקה כרגע — בדוק שהשרת פעיל ונסה שוב'
+    );
 
     if (!response.ok) {
-      let detail = `שגיאת שרת (${response.status})`;
-      try {
-        const errorBody = await response.json();
-        if (typeof errorBody?.detail === 'string' && errorBody.detail.trim()) {
-          detail = errorBody.detail;
-        }
-      } catch {
-        // Keep default status error message
-      }
-      throw new Error(detail);
+      throw new Error(
+        await extractApiErrorMessage(response, 'שגיאה בטעינת רשימת הסטודנטים בסיכון', {
+          unauthorized: 'פג תוקף ההתחברות — יש להתחבר מחדש כדי לצפות בסטודנטים בסיכון',
+          forbidden: 'אין לך הרשאה לצפות ברשימת הסטודנטים בסיכון (מיועד למרצה או מנהל בלבד)',
+        })
+      );
     }
 
     const rows: unknown = await response.json();
     if (!Array.isArray(rows)) {
-      throw new Error('תגובה לא צפויה משרת האנליטיקה');
+      throw new Error('התקבלה תגובה לא צפויה משרת האנליטיקה');
     }
 
     return (rows as BackendAtRiskStudent[]).map((row) => this.mapAtRiskFromBackend(row));
@@ -433,33 +426,24 @@ export class AnalyticsService {
       courseId && courseId !== 'all'
         ? `?course_id=${encodeURIComponent(courseId)}`
         : '';
-    const response = await authFetch(`/analytics/me/progress${query}`, {
-      method: 'GET',
-    });
+    const response = await authFetchOrThrow(
+      `/analytics/me/progress${query}`,
+      { method: 'GET' },
+      'לא ניתן להתחבר לשרת האנליטיקה כרגע — בדוק שהשרת פעיל ונסה שוב'
+    );
 
     if (!response.ok) {
-      if (response.status === 401) {
-        throw new Error('פג תוקף ההתחברות — יש להתחבר מחדש כדי לצפות בנתונים האישיים');
-      }
-      if (response.status === 403) {
-        throw new Error('אין הרשאה לצפות בדשבורד הציונים האישי (מיועד לסטודנטים ולמנהלים בלבד)');
-      }
-
-      let detail = `שגיאה בטעינת נתוני ההתקדמות (${response.status})`;
-      try {
-        const errorBody = await response.json();
-        if (typeof errorBody?.detail === 'string' && errorBody.detail.trim()) {
-          detail = errorBody.detail;
-        }
-      } catch {
-        // Keep default status error message
-      }
-      throw new Error(detail);
+      throw new Error(
+        await extractApiErrorMessage(response, 'שגיאה בטעינת נתוני ההתקדמות', {
+          unauthorized: 'פג תוקף ההתחברות — יש להתחבר מחדש כדי לצפות בנתונים האישיים',
+          forbidden: 'אין הרשאה לצפות בדשבורד הציונים האישי (מיועד לסטודנטים ולמנהלים בלבד)',
+        })
+      );
     }
 
     const data: unknown = await response.json();
     if (!data || typeof data !== 'object' || !Array.isArray((data as StudentProgressResponse).assignment_grades)) {
-      throw new Error('תגובה לא צפויה משרת האנליטיקה');
+      throw new Error('התקבלה תגובה לא צפויה משרת האנליטיקה');
     }
 
     return data as StudentProgressResponse;
@@ -478,28 +462,19 @@ export class AnalyticsService {
       courseId && courseId !== 'all'
         ? `?course_id=${encodeURIComponent(courseId)}`
         : '';
-    const response = await authFetch(`/analytics/me/comparison${query}`, {
-      method: 'GET',
-    });
+    const response = await authFetchOrThrow(
+      `/analytics/me/comparison${query}`,
+      { method: 'GET' },
+      'לא ניתן להתחבר לשרת האנליטיקה כרגע — בדוק שהשרת פעיל ונסה שוב'
+    );
 
     if (!response.ok) {
-      if (response.status === 401) {
-        throw new Error('פג תוקף ההתחברות — יש להתחבר מחדש כדי לצפות בהשוואה');
-      }
-      if (response.status === 403) {
-        throw new Error('אין הרשאה לצפות בהשוואת הציונים (מיועד לסטודנטים ולמנהלים בלבד)');
-      }
-
-      let detail = `שגיאה בטעינת נתוני ההשוואה (${response.status})`;
-      try {
-        const errorBody = await response.json();
-        if (typeof errorBody?.detail === 'string' && errorBody.detail.trim()) {
-          detail = errorBody.detail;
-        }
-      } catch {
-        // Keep default status error message
-      }
-      throw new Error(detail);
+      throw new Error(
+        await extractApiErrorMessage(response, 'שגיאה בטעינת נתוני ההשוואה', {
+          unauthorized: 'פג תוקף ההתחברות — יש להתחבר מחדש כדי לצפות בהשוואה',
+          forbidden: 'אין הרשאה לצפות בהשוואת הציונים (מיועד לסטודנטים ולמנהלים בלבד)',
+        })
+      );
     }
 
     const data: unknown = await response.json();
@@ -509,7 +484,7 @@ export class AnalyticsService {
       !Array.isArray((data as StudentComparisonResponse).courses_comparison) ||
       !Array.isArray((data as StudentComparisonResponse).assignments_comparison)
     ) {
-      throw new Error('תגובה לא צפויה משרת האנליטיקה');
+      throw new Error('התקבלה תגובה לא צפויה משרת האנליטיקה');
     }
 
     return data as StudentComparisonResponse;

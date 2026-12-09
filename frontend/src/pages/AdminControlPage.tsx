@@ -22,11 +22,10 @@ import {
   History,
   Activity,
   Mail,
-  CheckCircle2,
+  AlertTriangle,
   Search,
   RefreshCw,
   Server,
-  Zap,
   Plus,
   BookOpen,
 } from 'lucide-react';
@@ -45,10 +44,6 @@ export const AdminControlPage: React.FC = () => {
   const [missedThreshold, setMissedThreshold] = useState<number>(
     settings.missedSubmissionsThreshold
   );
-
-  // SMTP test state
-  const [smtpTesting, setSmtpTesting] = useState(false);
-  const [smtpResult, setSmtpResult] = useState<string>('');
 
   // Notification stats
   const [deliveryStats, setDeliveryStats] = useState(() =>
@@ -119,17 +114,7 @@ export const AdminControlPage: React.FC = () => {
       missedSubmissionsThreshold: Number(missedThreshold),
     });
     setSettings(updated);
-    showToast('הגדרות המערכת עודכנו בהצלחה!', 'success');
-  };
-
-  const handleTestSmtp = () => {
-    setSmtpTesting(true);
-    setSmtpResult('');
-    setTimeout(() => {
-      setSmtpTesting(false);
-      setSmtpResult('חיבור לשרת הדוא״ל (smtp.campus.ac.il:587) עבר בהצלחה! השהיית מענה: 48ms.');
-      showToast('בדיקת חיבור SMTP הושלמה בהצלחה', 'success');
-    }, 1200);
+    showToast('ספי האזהרה המקומיים עודכנו בהצלחה', 'success');
   };
 
   const handleRefreshLogs = () => {
@@ -272,26 +257,30 @@ export const AdminControlPage: React.FC = () => {
             <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
               <div className="text-xs text-slate-500 font-semibold mb-1">שיעור הצלחת מיילים</div>
               <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-                {deliveryStats.emailSuccessRate}%
+                {deliveryStats.emailSuccessRate !== null ? `${deliveryStats.emailSuccessRate}%` : 'לא זמין'}
               </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">שרת SMTP יציב ותקין</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                {deliveryStats.emailSuccessRate !== null
+                  ? 'מתוך הודעות הדוא״ל שתועדו היום'
+                  : 'אין נתוני שליחת מיילים מהשרת'}
+              </div>
             </div>
 
             <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
               <div className="text-xs text-slate-500 font-semibold mb-1">זמן תגובת אנליטיקה</div>
-              <div className="text-2xl font-black text-teal-600 dark:text-teal-400 tabular-nums">
-                124ms
+              <div className="text-lg font-bold text-slate-500 dark:text-slate-400">
+                לא זמין
               </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">יעד ביצועים: &lt; 2000ms</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">מדד זמן תגובה טרם חובר לשרת (יעד: &lt; 2000ms)</div>
             </div>
 
             <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
               <div className="text-xs text-slate-500 font-semibold mb-1">סטטוס שרת הדואר</div>
-              <div className="text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2">
-                <span className="w-3 h-3 rounded-full bg-emerald-500" />
-                <span className="text-base font-bold">מחובר (Port 587)</span>
+              <div className="text-lg font-bold text-slate-500 dark:text-slate-400 flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-slate-400" />
+                <span>לא זמין בשרת</span>
               </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">smtp.campus.ac.il</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">ניטור SMTP בזמן אמת אינו מחובר לשרת</div>
             </div>
           </div>
 
@@ -309,7 +298,7 @@ export const AdminControlPage: React.FC = () => {
                 </h3>
               </div>
               <p className="text-xs text-slate-500">
-                שינוי ספים אלו משפיע מיידית על חישוב הסטודנטים בסיכון בלוחות המחוונים של המרצים.
+                עדכון ספים מקומי לתצוגה; ברירת המחדל בשרת האנליטיקה היא ציון 60 ו-2 מטלות חסרות.
               </p>
 
               <div>
@@ -349,7 +338,7 @@ export const AdminControlPage: React.FC = () => {
                   type="submit"
                   className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl transition-colors shadow-sm"
                 >
-                  עדכן הגדרות מערכת
+                  שמור הגדרות מקומיות
                 </button>
               </div>
             </form>
@@ -366,27 +355,18 @@ export const AdminControlPage: React.FC = () => {
                 בדיקת תקשורת עם שרת ה-SMTP לשליחת הודעות אימות, ציונים והתראות עידוד לסטודנטים.
               </p>
 
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 text-xs font-mono space-y-1">
-                <div>HOST: smtp.campus.ac.il</div>
-                <div>PORT: 587 (STARTTLS)</div>
-                <div>AUTH: notifications@campus.ac.il</div>
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>נתוני SMTP ובדיקת חיבור בזמן אמת אינם זמינים כרגע מהשרת.</span>
               </div>
-
-              {smtpResult && (
-                <div className="p-3 rounded-xl bg-emerald-50 text-emerald-800 text-xs font-medium border border-emerald-200 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>{smtpResult}</span>
-                </div>
-              )}
 
               <button
                 type="button"
-                disabled={smtpTesting}
-                onClick={handleTestSmtp}
-                className="w-full py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-2 shadow-sm disabled:opacity-50"
+                disabled
+                className="w-full py-2.5 bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-bold rounded-xl flex items-center justify-center gap-2 cursor-not-allowed"
               >
-                {smtpTesting ? <Zap className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
-                <span>בצע בדיקת חיבור SMTP מיידית</span>
+                <Mail className="w-4 h-4" />
+                <span>בדיקת חיבור SMTP אינה זמינה בשרת כרגע</span>
               </button>
             </div>
           </div>
@@ -397,42 +377,48 @@ export const AdminControlPage: React.FC = () => {
               יומן שליחת התראות אחרונות (Notification Log)
             </h3>
 
-            <div className="overflow-x-auto max-h-72">
-              <table className="w-full text-start text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-400">
-                    <th className="py-2 px-3 text-start">זמן</th>
-                    <th className="py-2 px-3 text-start">נמען</th>
-                    <th className="py-2 px-3 text-start">סוג</th>
-                    <th className="py-2 px-3 text-start">כותרת ההתראה</th>
-                    <th className="py-2 px-3 text-start">ערוץ שליחה</th>
-                    <th className="py-2 px-3 text-start">סטטוס דוא״ל</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {notificationsLog.slice(0, 10).map((log) => (
-                    <tr key={log.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="py-2.5 px-3 tabular-nums text-slate-400">
-                        {new Date(log.createdAt).toLocaleTimeString('he-IL')}
-                      </td>
-                      <td className="py-2.5 px-3 font-semibold">{log.userId}</td>
-                      <td className="py-2.5 px-3">{log.type}</td>
-                      <td className="py-2.5 px-3 max-w-xs truncate font-medium">{log.title}</td>
-                      <td className="py-2.5 px-3">{log.channel === 'both' ? 'באתר + מייל' : 'באתר'}</td>
-                      <td className="py-2.5 px-3">
-                        {log.emailStatus === 'delivered' ? (
-                          <span className="text-emerald-600 font-bold">נמסר ✓</span>
-                        ) : log.emailStatus === 'failed' ? (
-                          <span className="text-rose-600 font-bold">נכשל ✗</span>
-                        ) : (
-                          <span className="text-slate-400">-</span>
-                        )}
-                      </td>
+            {notificationsLog.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
+                אין רשומות ביומן שליחת ההתראות להצגה כרגע.
+              </div>
+            ) : (
+              <div className="overflow-x-auto max-h-72">
+                <table className="w-full text-start text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-400">
+                      <th className="py-2 px-3 text-start">זמן</th>
+                      <th className="py-2 px-3 text-start">נמען</th>
+                      <th className="py-2 px-3 text-start">סוג</th>
+                      <th className="py-2 px-3 text-start">כותרת ההתראה</th>
+                      <th className="py-2 px-3 text-start">ערוץ שליחה</th>
+                      <th className="py-2 px-3 text-start">סטטוס דוא״ל</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {notificationsLog.slice(0, 10).map((log) => (
+                      <tr key={log.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="py-2.5 px-3 tabular-nums text-slate-400">
+                          {new Date(log.createdAt).toLocaleTimeString('he-IL')}
+                        </td>
+                        <td className="py-2.5 px-3 font-semibold">{log.userId}</td>
+                        <td className="py-2.5 px-3">{log.type}</td>
+                        <td className="py-2.5 px-3 max-w-xs truncate font-medium">{log.title}</td>
+                        <td className="py-2.5 px-3">{log.channel === 'both' ? 'באתר + מייל' : 'באתר'}</td>
+                        <td className="py-2.5 px-3">
+                          {log.emailStatus === 'delivered' ? (
+                            <span className="text-emerald-600 font-bold">נמסר ✓</span>
+                          ) : log.emailStatus === 'failed' ? (
+                            <span className="text-rose-600 font-bold">נכשל ✗</span>
+                          ) : (
+                            <span className="text-slate-400">-</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -609,24 +595,30 @@ export const AdminControlPage: React.FC = () => {
             תיעוד קפדני ובלתי הפיך של כל שינוי הרשאות, הקצאת קורסים ועדכון ספי מערכת
           </p>
 
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {auditLogs.map((entry) => (
-              <div key={entry.id} className="py-3.5 flex items-start justify-between gap-4">
-                <div className="space-y-0.5">
-                  <div className="text-xs font-bold text-slate-900 dark:text-white">
-                    {entry.action}: {entry.details}
+          {auditLogs.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
+              אין רשומות ביומן הפעולות להצגה כרגע.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {auditLogs.map((entry) => (
+                <div key={entry.id} className="py-3.5 flex items-start justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white">
+                      {entry.action}: {entry.details}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      בוצע ע״י <strong>{entry.performedByUserName}</strong> עבור{' '}
+                      <strong>{entry.targetUserName}</strong>
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-500">
-                    בוצע ע״י <strong>{entry.performedByUserName}</strong> עבור{' '}
-                    <strong>{entry.targetUserName}</strong>
+                  <div className="text-end text-[11px] text-slate-400 tabular-nums shrink-0">
+                    {new Date(entry.timestamp).toLocaleString('he-IL')}
                   </div>
                 </div>
-                <div className="text-end text-[11px] text-slate-400 tabular-nums shrink-0">
-                  {new Date(entry.timestamp).toLocaleString('he-IL')}
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
