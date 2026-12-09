@@ -3,13 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { CourseService } from '../services/courseService';
 import { AssignmentService } from '../services/assignmentService';
 import { AnalyticsService } from '../services/analyticsService';
 import { AiService } from '../services/aiService';
+import { AI_CONFIG } from '../config/constants';
+import { EmptyState } from '../components/common/EmptyState';
 import {
   BarChart,
   Bar,
@@ -30,13 +32,13 @@ import {
   BookOpen,
   Filter,
   Loader2,
-  ArrowRight,
-  ShieldAlert,
+  Info,
+  RefreshCw,
 } from 'lucide-react';
 
 export const LecturerDashboardPage: React.FC = () => {
   const { currentUser } = useAuth();
-  const lecturerId = currentUser?.id || 'user-lecturer-1';
+  const lecturerId = currentUser?.id || '';
   const courses = CourseService.getCoursesForUser(lecturerId, 'lecturer', currentUser?.assignedCourseIds || []);
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>(
@@ -44,18 +46,56 @@ export const LecturerDashboardPage: React.FC = () => {
   );
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string>('all');
 
+  // Live at-risk count from backend-core (GET /analytics/at-risk)
+  const [atRiskCount, setAtRiskCount] = useState<number | null>(null);
+  const [atRiskLoading, setAtRiskLoading] = useState<boolean>(true);
+  const [atRiskError, setAtRiskError] = useState<string | null>(null);
+
   // AI Class Insights State
   const [classInsights, setClassInsights] = useState<string>('');
+  const [insightsError, setInsightsError] = useState<string | null>(null);
   const [insightsLoading, setInsightsLoading] = useState<boolean>(false);
 
   const selectedCourse = CourseService.getCourseById(selectedCourseId);
   const assignments = AssignmentService.getAssignments(selectedCourseId);
   const analytics = AnalyticsService.getCourseAnalytics(selectedCourseId, selectedAssignmentId);
 
+  const hasGradedData = analytics.histogram.some((bin) => bin.count > 0);
+  const hasTrendsData = analytics.weeklySubmissionTrends.length > 0;
+
+  const loadAtRiskCount = useCallback(async () => {
+    if (!selectedCourseId) {
+      setAtRiskCount(0);
+      setAtRiskLoading(false);
+      setAtRiskError(null);
+      return;
+    }
+    setAtRiskLoading(true);
+    setAtRiskError(null);
+    try {
+      const list = await AnalyticsService.fetchAtRiskStudents(selectedCourseId);
+      setAtRiskCount(list.length);
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'לא ניתן לטעון נתוני סטודנטים בסיכון מהשרת';
+      setAtRiskError(message);
+      setAtRiskCount(null);
+    } finally {
+      setAtRiskLoading(false);
+    }
+  }, [selectedCourseId]);
+
+  useEffect(() => {
+    loadAtRiskCount();
+  }, [loadAtRiskCount]);
+
   const handleGenerateClassInsights = async () => {
     if (!selectedCourse) return;
     setInsightsLoading(true);
     setClassInsights('');
+    setInsightsError(null);
 
     const histogramSummary = analytics.histogram
       .map((h) => `${h.range}: ${h.count} סטודנטים`)
@@ -67,16 +107,32 @@ export const LecturerDashboardPage: React.FC = () => {
         classAverage: analytics.classAverage,
         classMedian: analytics.classMedian,
         submissionRatePercent: analytics.submissionRatePercent,
-        atRiskCount: analytics.atRiskCount,
+        atRiskCount: atRiskCount ?? 0,
         histogramSummary,
       });
-      setClassInsights(res.insights);
+      if (res.isFallback) {
+        setInsightsError(AI_CONFIG.BUSY_FALLBACK_MESSAGE);
+      } else {
+        setClassInsights(res.insights);
+      }
     } catch {
-      setClassInsights('השירות זמנית אינו זמין, ניתן לעיין בנתוני הגרפים.');
+      setInsightsError(AI_CONFIG.BUSY_FALLBACK_MESSAGE);
     } finally {
       setInsightsLoading(false);
     }
   };
+
+  if (courses.length === 0) {
+    return (
+      <div className="max-w-4xl mx-auto py-8">
+        <EmptyState
+          icon={BookOpen}
+          title="אין קורסים משויכים להצגה"
+          description="לא נמצאו קורסים בהוראתך במערכת — עם שיוך קורס יופיעו כאן מדדי הכיתה ונורות האזהרה."
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
@@ -102,6 +158,7 @@ export const LecturerDashboardPage: React.FC = () => {
                 setSelectedCourseId(e.target.value);
                 setSelectedAssignmentId('all');
                 setClassInsights('');
+                setInsightsError(null);
               }}
               className="py-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
@@ -120,6 +177,7 @@ export const LecturerDashboardPage: React.FC = () => {
               onChange={(e) => {
                 setSelectedAssignmentId(e.target.value);
                 setClassInsights('');
+                setInsightsError(null);
               }}
               className="py-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
@@ -134,6 +192,14 @@ export const LecturerDashboardPage: React.FC = () => {
         </div>
       </div>
 
+      {/* Transparent data source notice */}
+      <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
+        <Info className="w-4 h-4 text-indigo-500 shrink-0" />
+        <span>
+          מונה הסטודנטים בסיכון נטען בזמן אמת מהשרת; סטטיסטיקות הקורס הרוחביות מוצגות מהנתונים המקומיים עד לחיבור נקודת קצה ייעודית בשרת.
+        </span>
+      </div>
+
       {/* 4 KPI Cards (Scenario 5) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Class Average */}
@@ -141,9 +207,11 @@ export const LecturerDashboardPage: React.FC = () => {
           <div>
             <div className="text-xs text-slate-500 font-semibold mb-1">ממוצע כיתתי</div>
             <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
-              {analytics.classAverage}
+              {hasGradedData ? analytics.classAverage : '—'}
             </div>
-            <div className="text-[11px] text-slate-400 mt-0.5">סולם ציונים מתוך 100</div>
+            <div className="text-[11px] text-slate-400 mt-0.5">
+              {hasGradedData ? 'סולם ציונים מתוך 100' : 'אין עדיין ציונים'}
+            </div>
           </div>
           <div className="w-11 h-11 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 flex items-center justify-center">
             <Award className="w-5 h-5" />
@@ -155,9 +223,11 @@ export const LecturerDashboardPage: React.FC = () => {
           <div>
             <div className="text-xs text-slate-500 font-semibold mb-1">חציון ציונים</div>
             <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
-              {analytics.classMedian}
+              {hasGradedData ? analytics.classMedian : '—'}
             </div>
-            <div className="text-[11px] text-slate-400 mt-0.5">מדד מיקום מרכזי</div>
+            <div className="text-[11px] text-slate-400 mt-0.5">
+              {hasGradedData ? 'מדד מיקום מרכזי' : 'אין עדיין ציונים'}
+            </div>
           </div>
           <div className="w-11 h-11 rounded-2xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 flex items-center justify-center">
             <TrendingUp className="w-5 h-5" />
@@ -169,38 +239,88 @@ export const LecturerDashboardPage: React.FC = () => {
           <div>
             <div className="text-xs text-slate-500 font-semibold mb-1">שיעור הגשות</div>
             <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
-              {analytics.submissionRatePercent}%
+              {analytics.enrolledStudentsCount > 0 ? `${analytics.submissionRatePercent}%` : '—'}
             </div>
-            <div className="text-[11px] text-slate-400 mt-0.5">מתוך {analytics.enrolledStudentsCount} רשומים</div>
+            <div className="text-[11px] text-slate-400 mt-0.5">
+              {analytics.enrolledStudentsCount > 0
+                ? `מתוך ${analytics.enrolledStudentsCount} רשומים`
+                : 'אין סטודנטים רשומים'}
+            </div>
           </div>
           <div className="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center">
             <Users className="w-5 h-5" />
           </div>
         </div>
 
-        {/* At-Risk Students Count (Red Pulsing Card as requested!) */}
-        <Link
-          to="/lecturer/at-risk"
-          className="p-5 rounded-2xl border transition-all duration-300 flex items-center justify-between group shadow-sm bg-rose-50/70 dark:bg-rose-950/30 border-rose-300 dark:border-rose-900/70 hover:shadow-md animate-pulse"
-        >
-          <div>
-            <div className="text-xs font-bold text-rose-800 dark:text-rose-300 mb-1 flex items-center gap-1.5">
-              <span>סטודנטים בסיכון</span>
-              <span className="text-[10px] bg-rose-200 dark:bg-rose-900 text-rose-900 dark:text-rose-100 px-1.5 rounded-full">
-                דרוש מעקב
-              </span>
+        {/* At-Risk Students Count (Live from Server) */}
+        {atRiskLoading ? (
+          <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm flex items-center justify-between">
+            <div>
+              <div className="text-xs font-semibold text-slate-500 mb-1">סטודנטים בסיכון</div>
+              <div className="text-xs text-slate-400">טוען נתונים מהשרת...</div>
             </div>
-            <div className="text-2xl font-black text-rose-600 dark:text-rose-400 tabular-nums">
-              {analytics.atRiskCount}
-            </div>
-            <div className="text-[11px] text-rose-700/80 dark:text-rose-300/80 mt-0.5 group-hover:underline">
-              מעבר למוקד הטיפול &larr;
-            </div>
+            <Loader2 className="w-5 h-5 animate-spin text-indigo-600 shrink-0" />
           </div>
-          <div className="w-11 h-11 rounded-2xl bg-rose-100 dark:bg-rose-900/60 text-rose-600 flex items-center justify-center shrink-0">
-            <AlertTriangle className="w-5 h-5" />
+        ) : atRiskError ? (
+          <div className="p-4 rounded-2xl border border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/30 shadow-sm space-y-2">
+            <div className="text-xs font-bold text-rose-800 dark:text-rose-200 flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>שגיאה בטעינת סיכון מהשרת</span>
+            </div>
+            <p className="text-[11px] text-rose-700 dark:text-rose-300 line-clamp-2">{atRiskError}</p>
+            <button
+              type="button"
+              onClick={loadAtRiskCount}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>נסה שוב</span>
+            </button>
           </div>
-        </Link>
+        ) : atRiskCount === 0 ? (
+          <Link
+            to="/lecturer/at-risk"
+            className="p-5 rounded-2xl border transition-all duration-300 flex items-center justify-between group shadow-sm bg-emerald-50/60 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/60 hover:shadow-md"
+          >
+            <div>
+              <div className="text-xs font-bold text-emerald-800 dark:text-emerald-300 mb-1">
+                סטודנטים בסיכון
+              </div>
+              <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                0
+              </div>
+              <div className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80 mt-0.5 group-hover:underline">
+                אין סטודנטים בסיכון כרגע
+              </div>
+            </div>
+            <div className="w-11 h-11 rounded-2xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-600 flex items-center justify-center shrink-0">
+              <Users className="w-5 h-5" />
+            </div>
+          </Link>
+        ) : (
+          <Link
+            to="/lecturer/at-risk"
+            className="p-5 rounded-2xl border transition-all duration-300 flex items-center justify-between group shadow-sm bg-rose-50/70 dark:bg-rose-950/30 border-rose-300 dark:border-rose-900/70 hover:shadow-md"
+          >
+            <div>
+              <div className="text-xs font-bold text-rose-800 dark:text-rose-300 mb-1 flex items-center gap-1.5">
+                <span>סטודנטים בסיכון</span>
+                <span className="text-[10px] bg-rose-200 dark:bg-rose-900 text-rose-900 dark:text-rose-100 px-1.5 rounded-full">
+                  דרוש מעקב
+                </span>
+              </div>
+              <div className="text-2xl font-black text-rose-600 dark:text-rose-400 tabular-nums">
+                {atRiskCount}
+              </div>
+              <div className="text-[11px] text-rose-700/80 dark:text-rose-300/80 mt-0.5 group-hover:underline">
+                מעבר למוקד הטיפול &larr;
+              </div>
+            </div>
+            <div className="w-11 h-11 rounded-2xl bg-rose-100 dark:bg-rose-900/60 text-rose-600 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+          </Link>
+        )}
       </div>
 
       {/* AI Class Insights Section */}
@@ -226,7 +346,12 @@ export const LecturerDashboardPage: React.FC = () => {
           </button>
         </div>
 
-        {classInsights ? (
+        {insightsError ? (
+          <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>{insightsError}</span>
+          </div>
+        ) : classInsights ? (
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap animate-in fade-in">
             {classInsights}
           </div>
@@ -248,25 +373,31 @@ export const LecturerDashboardPage: React.FC = () => {
             התפלגות תלמידי הקורס בחלוקה לטווחי ציונים (0-59, 60-69, 70-79, 80-89, 90-100)
           </p>
 
-          <div className="h-60 w-full pt-2">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={analytics.histogram} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
-                <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                <XAxis dataKey="range" tick={{ fontSize: 11 }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    color: '#FFFFFF',
-                    borderRadius: '12px',
-                    border: 'none',
-                    fontSize: '12px',
-                  }}
-                />
-                <Bar dataKey="count" name="מספר סטודנטים" fill="#4F46E5" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {!hasGradedData ? (
+            <div className="h-60 flex items-center justify-center rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500">
+              אין עדיין ציונים להצגה בהתפלגות הקורס.
+            </div>
+          ) : (
+            <div className="h-60 w-full pt-2">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={analytics.histogram} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
+                  <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                  <XAxis dataKey="range" tick={{ fontSize: 11 }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0F172A',
+                      color: '#FFFFFF',
+                      borderRadius: '12px',
+                      border: 'none',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Bar dataKey="count" name="מספר סטודנטים" fill="#4F46E5" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </div>
 
         {/* Submission Trends Over Weeks */}
@@ -278,32 +409,38 @@ export const LecturerDashboardPage: React.FC = () => {
             מעקב אחר כמות ההגשות בפועל לעומת מספר הסטודנטים הרשומים
           </p>
 
-          <div className="h-60 w-full pt-2">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={analytics.weeklySubmissionTrends} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
-                <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                <XAxis dataKey="week" tick={{ fontSize: 11 }} />
-                <YAxis domain={[0, 25]} tick={{ fontSize: 11 }} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    color: '#FFFFFF',
-                    borderRadius: '12px',
-                    border: 'none',
-                    fontSize: '12px',
-                  }}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="count"
-                  name="הגשות בפועל"
-                  stroke="#14B8A6"
-                  strokeWidth={3}
-                  dot={{ r: 5 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+          {!hasTrendsData ? (
+            <div className="h-60 flex items-center justify-center rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500 text-center px-4">
+              אין נתוני מגמת הגשות שבועית זמינים מהשרת כרגע.
+            </div>
+          ) : (
+            <div className="h-60 w-full pt-2">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={analytics.weeklySubmissionTrends} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
+                  <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                  <XAxis dataKey="week" tick={{ fontSize: 11 }} />
+                  <YAxis domain={[0, 25]} tick={{ fontSize: 11 }} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0F172A',
+                      color: '#FFFFFF',
+                      borderRadius: '12px',
+                      border: 'none',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="count"
+                    name="הגשות בפועל"
+                    stroke="#14B8A6"
+                    strokeWidth={3}
+                    dot={{ r: 5 }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </div>
       </div>
     </div>

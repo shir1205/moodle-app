@@ -12,6 +12,7 @@ import {
   StudentProgressResponse,
 } from '../services/analyticsService';
 import { AiService } from '../services/aiService';
+import { AI_CONFIG } from '../config/constants';
 import {
   BarChart,
   Bar,
@@ -62,6 +63,7 @@ export const StudentDashboardPage: React.FC = () => {
 
   // AI Recommendation State
   const [aiTip, setAiTip] = useState<string>('');
+  const [aiError, setAiError] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState<boolean>(false);
 
   const loadDashboardData = useCallback(async (courseId: string) => {
@@ -145,6 +147,7 @@ export const StudentDashboardPage: React.FC = () => {
     if (!progress || !currentUser) return;
     setAiLoading(true);
     setAiTip('');
+    setAiError(null);
 
     try {
       const classAvgText =
@@ -159,11 +162,13 @@ export const StudentDashboardPage: React.FC = () => {
         selectedCourseTitle,
         summaryStr
       );
-      setAiTip(res.recommendation);
+      if (res.isFallback) {
+        setAiError(AI_CONFIG.BUSY_FALLBACK_MESSAGE);
+      } else {
+        setAiTip(res.recommendation);
+      }
     } catch {
-      setAiTip(
-        'המשך לתרגל באופן עקבי, עקוב אחר מועדי ההגשה הקרובים ובצע בדיקות יחידה לפני כל הגשה.'
-      );
+      setAiError(AI_CONFIG.BUSY_FALLBACK_MESSAGE);
     } finally {
       setAiLoading(false);
     }
@@ -191,6 +196,7 @@ export const StudentDashboardPage: React.FC = () => {
             onChange={(e) => {
               setSelectedCourseId(e.target.value);
               setAiTip('');
+              setAiError(null);
             }}
             className="py-2 px-3 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
           >
@@ -449,6 +455,13 @@ export const StudentDashboardPage: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {aiError && (
+              <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>{aiError}</span>
+              </div>
+            )}
 
             {aiTip && (
               <div className="p-4 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-950 dark:text-indigo-200 leading-relaxed space-y-1.5">

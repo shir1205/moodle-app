@@ -43,6 +43,7 @@ export const AtRiskStudentsPage: React.FC = () => {
   const [draftSubject, setDraftSubject] = useState('');
   const [targetStudent, setTargetStudent] = useState<AtRiskStudent | null>(null);
   const [isDrafting, setIsDrafting] = useState(false);
+  const [aiDraftNotice, setAiDraftNotice] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
 
@@ -87,6 +88,8 @@ export const AtRiskStudentsPage: React.FC = () => {
   const handleOpenDraftForStudent = async (student: AtRiskStudent) => {
     setTargetStudent(student);
     setSendError(null);
+    setAiDraftNotice(null);
+    setDraftContent('');
     setShowDraftModal(true);
     setIsDrafting(true);
     setDraftSubject(`פנייה אישית ממרצה הקורס - ${student.courseTitle}`);
@@ -96,13 +99,21 @@ export const AtRiskStudentsPage: React.FC = () => {
         studentName: student.studentName,
         courseTitle: student.courseTitle,
         warningReason: student.warningReason,
-        lecturerName: currentUser?.name || 'ד"ר מיכל לוי',
+        lecturerName: currentUser?.name || 'מרצה הקורס',
       });
-      setDraftContent(res.draft);
+      if (res.isFallback) {
+        setAiDraftNotice(
+          'שירות ה-AI אינו זמין כרגע ליצירת טיוטה אוטומטית — ניתן לכתוב ולערוך את הודעת העידוד ידנית למטה.'
+        );
+        setDraftContent('');
+      } else {
+        setDraftContent(res.draft);
+      }
     } catch {
-      setDraftContent(
-        `שלום ${student.studentName},\nאני פונה אליך לגבי הקורס ${student.courseTitle}. אשמח שנתאם שיחה קצרה ונעזור לך להשלים את הפערים. בברכה.`
+      setAiDraftNotice(
+        'שירות ה-AI אינו זמין כרגע ליצירת טיוטה אוטומטית — ניתן לכתוב ולערוך את הודעת העידוד ידנית למטה.'
       );
+      setDraftContent('');
     } finally {
       setIsDrafting(false);
     }
@@ -327,6 +338,12 @@ export const AtRiskStudentsPage: React.FC = () => {
           {sendError && (
             <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-200 font-medium">
               {sendError}
+            </div>
+          )}
+          {aiDraftNotice && (
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 font-medium flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>{aiDraftNotice}</span>
             </div>
           )}
           <div className="p-3.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-900 dark:text-indigo-200 space-y-1">
