@@ -30,7 +30,13 @@ if str(_CORE_DIR) not in sys.path:
 from auth_middleware import get_current_user  # noqa: E402
 
 app = FastAPI(title="CampuScope AI Assistant")
+from summary_routes import router as summary_router  # noqa: E402
 
+app.include_router(summary_router)
+
+from feedback_drafts_routes import router as feedback_drafts_router  # noqa: E402
+
+app.include_router(feedback_drafts_router)
 # מאפשר ל-Frontend (פורט 3000) לפנות לשירות
 app.add_middleware(
     CORSMiddleware,
