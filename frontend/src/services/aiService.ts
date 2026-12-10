@@ -80,11 +80,14 @@ export class AiService {
    */
   static async sendChatMessage(
     messages: AiChatMessage[],
-    courseContext?: string
+    courseContext?: string,
+    courseId?: string
   ): Promise<{ reply: string; isFallback: boolean; warning?: string }> {
     try {
+      // Story 7.10: course_id lets the server answer from the real course materials
       const result = await this.callAiBackend('/api/ai/chat', {
         messages: messages.map((m) => ({ role: m.role, content: m.content })),
+        course_id: courseId || undefined,
       });
       // Story 45: the server marks a backup answer with fallback: true
       if (result.fallback) {

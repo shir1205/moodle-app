@@ -210,7 +210,8 @@ export const AiAssistantPage: React.FC = () => {
     try {
       const res = await AiService.sendChatMessage(
         history,
-        selectedCourse ? `${selectedCourse.code}: ${selectedCourse.title}` : undefined
+        selectedCourse ? `${selectedCourse.code}: ${selectedCourse.title}` : undefined,
+        selectedCourseId || undefined
       );
 
       setChatMessages([

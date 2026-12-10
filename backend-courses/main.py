@@ -7,7 +7,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Depends
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from supabase import create_client, Client
@@ -21,6 +21,7 @@ if str(_CORE_DIR) not in sys.path:
 
 from auth_middleware import get_current_user as get_authenticated_user  # noqa: E402
 from rbac import require_roles  # noqa: E402
+from notification_trigger import trigger_assignment_published_notifications  # noqa: E402
 
 ALLOWED_MATERIAL_EXTENSIONS = {"PDF", "DOCX", "PPTX"}
 MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024  # 20 MB
@@ -310,6 +311,7 @@ class AssignmentCreate(BaseModel):
 def create_assignment(
     assignment: AssignmentCreate,
     user: dict = Depends(require_roles("lecturer", "admin")),
+    authorization: Optional[str] = Header(default=None),
 ):
     ensure_db()
     ensure_course_management_access(assignment.course_id, user)
@@ -335,13 +337,23 @@ def create_assignment(
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Unable to save assignment") from exc
 
-    return res.data[0]
+    created = res.data[0]
+    if normalized_status == "published":
+        trigger_assignment_published_notifications(
+            course_id=created.get("course_id", payload["course_id"]),
+            assignment_id=created.get("id", payload["id"]),
+            assignment_title=created.get("title", payload["title"]),
+            due_date=created.get("due_date", payload["due_date"]),
+            authorization=authorization,
+        )
+    return created
 
 
 @app.patch("/api/assignments/{assignment_id}/publish")
 def publish_draft_assignment(
     assignment_id: str,
     user: dict = Depends(require_roles("lecturer", "admin")),
+    authorization: Optional[str] = Header(default=None),
 ):
     ensure_db()
 
@@ -365,7 +377,15 @@ def publish_draft_assignment(
         .eq("id", assignment_id)
         .execute()
     )
-    return res.data[0]
+    published = res.data[0]
+    trigger_assignment_published_notifications(
+        course_id=published.get("course_id", existing.data[0].get("course_id", "")),
+        assignment_id=published.get("id", assignment_id),
+        assignment_title=published.get("title", existing.data[0].get("title", "")),
+        due_date=published.get("due_date", existing.data[0].get("due_date")),
+        authorization=authorization,
+    )
+    return published
 
 
 @app.get("/api/courses/{course_id}/assignments")

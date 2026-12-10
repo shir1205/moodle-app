@@ -16,3 +16,9 @@ def _authenticated_user():
     main.app.dependency_overrides[get_current_user] = lambda: TEST_USER
     yield
     main.app.dependency_overrides.pop(get_current_user, None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_database(monkeypatch):
+    """הבדיקות לא פונות ל-Supabase האמיתי: כברירת מחדל אין חומרים לקורס."""
+    monkeypatch.setattr(main, "get_course_materials", lambda course_id: [])
