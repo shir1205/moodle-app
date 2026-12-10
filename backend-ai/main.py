@@ -16,7 +16,8 @@ from pydantic import BaseModel
 
 from ai_limits import AI_TIMEOUT_SECONDS, FALLBACK_NOTICES, call_with_timeout, classify_error
 from fallback import safe_generate
-from mock_data import get_mock_conversation, get_mock_materials, save_mock_turn
+from course_materials import NO_MATERIALS_NOTICE, get_course_materials, materials_prompt_block
+from mock_data import get_mock_conversation, save_mock_turn
 from navigation import find_destination, is_navigation_question
 
 load_dotenv()
@@ -129,6 +130,8 @@ class ChatResponse(BaseModel):
     examples: list[str] = []
     fallback: bool = False
     fallback_reason: str | None = None
+    materials_used: int = 0
+    no_materials: bool = False
 
 
 def _user_id(current_user: dict) -> str:
@@ -179,16 +182,15 @@ def ai_chat(req: ChatRequest, current_user: dict = Depends(get_current_user)):
             role_label = "סטודנט" if msg.role == "user" else "עוזר AI"
             history_lines.append(f"{role_label}: {msg.content}")
 
-    # שליפת חומרי לימוד מדומים לפי course_id (חוזה צוות 2)
+    # סיפור 7.10: חומרי הקורס האמיתיים מ-Supabase (טבלת course_materials של צוות 2)
     materials_text = ""
+    no_materials = False
+    materials_count = 0
     if req.course_id:
-        materials = get_mock_materials(req.course_id)
-        if materials:
-            parts = [
-                f"- {m['title']}: {m.get('mock_summary_text', '')}"
-                for m in materials
-            ]
-            materials_text = "\nחומרי לימוד רלוונטיים מהקורס:\n" + "\n".join(parts)
+        materials = get_course_materials(req.course_id)
+        materials_text = materials_prompt_block(materials)
+        materials_count = len(materials) if materials_text else 0
+        no_materials = not materials_text
 
     history_block = ""
     if history_lines:
@@ -221,6 +223,10 @@ def ai_chat(req: ChatRequest, current_user: dict = Depends(get_current_user)):
             "- דוגמה 2: יישום הרעיון על קלט קטן וברור לפני בדיקת מקרי קצה."
         )
 
+    # סיפור 7.10: כשאין חומרים לקורס העוזר אומר זאת במפורש
+    if no_materials:
+        raw_text = f"{NO_MATERIALS_NOTICE}\n\n{raw_text}"
+
     # פירוק פשוט של דוגמאות אם המודל החזיר שורות עם מקף
     examples = [
         line.lstrip("- ").strip()
@@ -244,6 +250,8 @@ def ai_chat(req: ChatRequest, current_user: dict = Depends(get_current_user)):
         examples=examples,
         fallback=is_fallback,
         fallback_reason=fallback_reason,
+        materials_used=materials_count,
+        no_materials=no_materials,
     )
 
 
@@ -347,13 +355,7 @@ def ai_feedback(
 
     materials_text = ""
     if req.course_id:
-        materials = get_mock_materials(req.course_id)
-        if materials:
-            parts = [
-                f"- {m['title']}: {m.get('mock_summary_text', '')}"
-                for m in materials
-            ]
-            materials_text = "\nחומרי לימוד רלוונטיים מהקורס:\n" + "\n".join(parts)
+        materials_text = materials_prompt_block(get_course_materials(req.course_id))
 
     assignment_line = f"\nמזהה מטלה: {req.assignment_id}" if req.assignment_id else ""
 
