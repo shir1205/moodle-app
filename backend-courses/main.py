@@ -21,6 +21,7 @@ if str(_CORE_DIR) not in sys.path:
 
 from auth_middleware import get_current_user as get_authenticated_user  # noqa: E402
 from rbac import require_roles  # noqa: E402
+from notification_trigger import trigger_assignment_published_notifications  # noqa: E402
 
 ALLOWED_MATERIAL_EXTENSIONS = {"PDF", "DOCX", "PPTX"}
 MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024  # 20 MB
@@ -285,7 +286,11 @@ class AssignmentCreate(BaseModel):
 
 
 @app.post("/api/assignments", status_code=201)
-def create_assignment(assignment: AssignmentCreate, user: dict = Depends(get_current_user)):
+def create_assignment(
+    assignment: AssignmentCreate,
+    user: dict = Depends(get_current_user),
+    authorization: Optional[str] = Header(default=None),
+):
     ensure_db()
     if user["role"] not in {"LECTURER", "ADMIN"}:
         raise HTTPException(status_code=403, detail="Only lecturers can create assignments.")
@@ -311,11 +316,24 @@ def create_assignment(assignment: AssignmentCreate, user: dict = Depends(get_cur
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Unable to save assignment") from exc
 
-    return res.data[0]
+    created = res.data[0]
+    if normalized_status == "published":
+        trigger_assignment_published_notifications(
+            course_id=created.get("course_id", payload["course_id"]),
+            assignment_id=created.get("id", payload["id"]),
+            assignment_title=created.get("title", payload["title"]),
+            due_date=created.get("due_date", payload["due_date"]),
+            authorization=authorization,
+        )
+    return created
 
 
 @app.patch("/api/assignments/{assignment_id}/publish")
-def publish_draft_assignment(assignment_id: str, user: dict = Depends(get_current_user)):
+def publish_draft_assignment(
+    assignment_id: str,
+    user: dict = Depends(get_current_user),
+    authorization: Optional[str] = Header(default=None),
+):
     ensure_db()
     if user["role"] not in {"LECTURER", "ADMIN"}:
         raise HTTPException(status_code=403, detail="Only lecturers can publish assignments.")
@@ -334,7 +352,15 @@ def publish_draft_assignment(assignment_id: str, user: dict = Depends(get_curren
         .eq("id", assignment_id)
         .execute()
     )
-    return res.data[0]
+    published = res.data[0]
+    trigger_assignment_published_notifications(
+        course_id=published.get("course_id", existing.data[0].get("course_id", "")),
+        assignment_id=published.get("id", assignment_id),
+        assignment_title=published.get("title", existing.data[0].get("title", "")),
+        due_date=published.get("due_date", existing.data[0].get("due_date")),
+        authorization=authorization,
+    )
+    return published
 
 
 @app.get("/api/courses/{course_id}/assignments")

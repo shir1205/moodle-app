@@ -19,6 +19,7 @@ import jwt
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from notifications_router import router as notifications_router
+from assignment_notifications_router import router as assignment_notifications_router
 from analytics_router import router as analytics_router
 from admin_router import router as admin_router
 from approved_users import router as approved_users_router, approval_required, find_approved_user, NOT_APPROVED_MESSAGE
@@ -27,6 +28,7 @@ from pydantic import BaseModel
 
 app = FastAPI(title="CampuScope Core & Users")
 app.include_router(notifications_router)
+app.include_router(assignment_notifications_router)
 app.include_router(analytics_router)
 app.include_router(admin_router)
 app.include_router(approved_users_router)
