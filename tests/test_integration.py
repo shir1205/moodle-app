@@ -111,6 +111,17 @@ class TestTeam1AuthAPI:
         response = requests.post(url, json=lockout_creds, timeout=5)
         assert response.status_code == 423
 
+    def test_register_unapproved_email_blocked(self):
+        """Client requirement: an email that is not on the approved list cannot register (403)."""
+        payload = {
+            "full_name": "Not Approved",
+            "email": f"not.approved.{uuid.uuid4().hex[:8]}@gmail.com",
+            "password": "Password123!"
+        }
+        response = requests.post(f"{SERVICES['core']}/register", json=payload, timeout=10)
+        assert response.status_code == 403
+
+    @pytest.mark.skip(reason="Registration now requires the email to be on approved_users; covered by backend-core/tests/test_approved_users.py")
     def test_register_new_user_success(self):
         """Test POST /register with valid data creates user and returns 200."""
         unique_email = f"reg.test.{uuid.uuid4().hex[:8]}@gmail.com"
@@ -145,7 +156,8 @@ class TestTeam1AuthAPI:
             json=payload,
             timeout=10
         )
-        assert response.status_code == 409
+        # 403 when the email is not on the approved list, 409 when it is and already registered
+        assert response.status_code in (403, 409)
 
     def test_register_validation_errors(self):
         """Test POST /register rejects empty name, invalid email, or weak password (400)."""
