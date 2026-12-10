@@ -9,6 +9,16 @@
 
 import { AiChatMessage, SummaryResult, PracticeQuiz, AssignmentFeedbackResult } from '../types';
 import { AI_CONFIG } from '../config/constants';
+import { authFetch } from './apiClient';
+
+type AiBackendError = Error & { status?: number };
+
+/** Hebrew warning to show when a backend-ai call failed. */
+function warningFor(error: unknown): string {
+  const err = error as AiBackendError;
+  if (err?.status === 401) return AI_CONFIG.LOGIN_REQUIRED_MESSAGE;
+  return err?.message || AI_CONFIG.BUSY_FALLBACK_MESSAGE;
+}
 
 export class AiService {
   /**
@@ -35,6 +45,37 @@ export class AiService {
   }
 
   /**
+   * Calls the backend-ai service (port 8003) with the logged-in user's JWT.
+   * Throws an error with the HTTP status so callers can show the right message.
+   */
+  private static async callAiBackend(path: string, payload: unknown): Promise<any> {
+    let response: Response;
+    try {
+      response = await authFetch(`${AI_CONFIG.AI_API_URL}${path}`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      throw new Error(AI_CONFIG.BUSY_FALLBACK_MESSAGE);
+    }
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      const detail = typeof errorData?.detail === 'string' ? errorData.detail : '';
+      const error: AiBackendError = new Error(
+        response.status === 401
+          ? AI_CONFIG.LOGIN_REQUIRED_MESSAGE
+          : /[\u0590-\u05FF]/.test(detail)
+            ? detail
+            : AI_CONFIG.BUSY_FALLBACK_MESSAGE
+      );
+      error.status = response.status;
+      throw error;
+    }
+    return response.json();
+  }
+
+  /**
    * 1. Smart Chat with preserved context
    */
   static async sendChatMessage(
@@ -42,9 +83,8 @@ export class AiService {
     courseContext?: string
   ): Promise<{ reply: string; isFallback: boolean; warning?: string }> {
     try {
-      const result = await this.callApi('/api/ai/chat', {
+      const result = await this.callAiBackend('/api/ai/chat', {
         messages: messages.map((m) => ({ role: m.role, content: m.content })),
-        courseContext,
       });
       // Story 45: the server marks a backup answer with fallback: true
       if (result.fallback) {
@@ -55,7 +95,14 @@ export class AiService {
         };
       }
       return { reply: result.reply, isFallback: false };
-    } catch {
+    } catch (error) {
+      if ((error as AiBackendError)?.status === 401) {
+        return {
+          reply: AI_CONFIG.LOGIN_REQUIRED_MESSAGE,
+          isFallback: true,
+          warning: AI_CONFIG.LOGIN_REQUIRED_MESSAGE,
+        };
+      }
       // Realistic high-quality pedagogical fallback in Hebrew
       const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
       let reply = '';
@@ -100,34 +147,20 @@ export class AiService {
     courseTitle?: string
   ): Promise<{ result: SummaryResult; isFallback: boolean; warning?: string }> {
     try {
-      const prompt = `סכם את חומר הלימוד הבא מתוך הקורס "${courseTitle || 'אקדמי'}". 
-החזר תשובה במבנה מוגדר: 
-פסקה קצרה של סיכום כללי, רשימה של 4-5 נקודות מפתח מרכזיות, ורשימה של 3 מושגים חשובים עם הסבר לכל אחד.
-חומר הלימוד:
-${inputText}`;
-
-      const res = await this.callApi('/api/ai/generate', { prompt });
-      const text = res.text;
-
-      // Extract parts if available
+      const res = await this.callAiBackend('/api/ai/generate-summary', { text: inputText });
       return {
         result: {
-          summary: text.slice(0, 300) + '...',
-          keyPoints: [
-            'הגדרה פורמלית של המודל ומטרותיו האקדמיות',
-            'עקרונות המימוש והבחנה בין תרחישים שונים',
-            'ניתוח יעילות וסיבוכיות זמן ומקום',
-            'התמודדות עם מקרי קצה ושגיאות נפוצות',
-          ],
-          importantConcepts: [
-            { term: 'תנאי מקדים (Pre-condition)', explanation: 'התנאים החייבים להתקיים לפני תחילת ביצוע האלגוריתם' },
-            { term: 'אינווריאנטה (Invariant)', explanation: 'תכונה שנשארת נכונה לאורך כל שלבי הריצה' },
-            { term: 'אופטימליות מקומית', explanation: 'בחירה הנראית הטובה ביותר ברגע נתון בטכניקות חמדניות' },
-          ],
+          summary: res.summary,
+          keyPoints: res.key_points || [],
+          importantConcepts: (res.key_terms || []).map((t: { term: string; definition: string }) => ({
+            term: t.term,
+            explanation: t.definition,
+          })),
         },
         isFallback: false,
       };
-    } catch {
+    } catch (error) {
+      const warning = warningFor(error);
       return {
         result: {
           summary: `הטקסט שהוזן עוסק ביסודות המודל האלגוריתמי ובמבני הנתונים המרכזיים בקורס. החומר מדגיש את החשיבות של חלוקה מודולרית, בחירת מבנה נתונים מותאם לסוג הפעולות הנדרש (חיפוש מהיר מול הכנסה תכופה), ושמירה על נכונות פורמלית של התוצאות.`,
@@ -153,7 +186,7 @@ ${inputText}`;
           ],
         },
         isFallback: true,
-        warning: AI_CONFIG.BUSY_FALLBACK_MESSAGE,
+        warning,
       };
     }
   }
@@ -246,23 +279,27 @@ ${inputText}`;
     assignmentPrompt: string,
     studentSolution: string
   ): Promise<{ feedback: AssignmentFeedbackResult; isFallback: boolean; warning?: string }> {
+    let feedbackWarning: string | undefined;
     try {
-      const prompt = `נתח את פתרון הסטודנט הבא עבור המטלה האקדמית.
-שאלת המטלה:
-${assignmentPrompt}
-
-פתרון הסטודנט:
-${studentSolution}
-
-ספק משוב פדגוגי מובנה:
-1. חוזקות ונקודות לשימור בפתרון
-2. טעויות פוטנציאליות או מקרי קצה שלא כוסו
-3. הצעות קונקרטיות לשיפור וייעול
-4. סיכום קצר של תובנות למידה`;
-
-      await this.callApi('/api/ai/generate', { prompt });
-    } catch {
-      // Fallback
+      const res = await this.callAiBackend('/api/ai/feedback', {
+        question: assignmentPrompt,
+        solution: studentSolution,
+      });
+      return {
+        feedback: {
+          strengths: res.positive_points || [],
+          possibleMistakes: (res.logical_errors || []).map(
+            (e: { issue: string; explanation: string; fix_hint?: string }) =>
+              [e.issue, e.explanation, e.fix_hint].filter(Boolean).join(' – ')
+          ),
+          improvementSuggestions: res.improvement_suggestions || [],
+          summaryNote: res.disclaimer || AI_CONFIG.DISCLAIMER_TEXT,
+        },
+        isFallback: Boolean(res.is_fallback),
+        warning: res.is_fallback ? AI_CONFIG.BUSY_FALLBACK_MESSAGE : undefined,
+      };
+    } catch (error) {
+      feedbackWarning = warningFor(error);
     }
 
     return {
@@ -285,7 +322,7 @@ ${studentSolution}
         summaryNote: 'הפתרון מציג כיוון מחשבה מעולה והבנה טובה של העקרונות. טיפול במקרי הקצה יביא את העבודה לרמת שלמות לקראת ההגשה הסופית.',
       },
       isFallback: true,
-      warning: undefined,
+      warning: feedbackWarning,
     };
   }
 
