@@ -21,6 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from notifications_router import router as notifications_router
 from analytics_router import router as analytics_router
 from admin_router import router as admin_router
+from approved_users import router as approved_users_router, approval_required, find_approved_user, NOT_APPROVED_MESSAGE
 from auth_middleware import JWT_ALGORITHM, JWT_SECRET, get_current_user
 from pydantic import BaseModel
 
@@ -28,6 +29,7 @@ app = FastAPI(title="CampuScope Core & Users")
 app.include_router(notifications_router)
 app.include_router(analytics_router)
 app.include_router(admin_router)
+app.include_router(approved_users_router)
 
 # מאפשר ל-Frontend (פורט 3000) לפנות לשירות
 app.add_middleware(
@@ -128,6 +130,14 @@ def register(body: RegisterRequest):
             detail="חסרים משתני סביבה SUPABASE_URL או SUPABASE_KEY בקובץ .env",
         )
 
+    # 0. רשימה מאושרת (דרישת לקוח): רק מי שברשימה יכול להירשם, והתפקיד נלקח ממנה
+    role = "student"
+    if approval_required():
+        approved = find_approved_user(supabase, email)
+        if not approved:
+            raise HTTPException(status_code=403, detail=NOT_APPROVED_MESSAGE)
+        role = approved.get("role") or "student"
+
     # 1. רישום המשתמש ב-Supabase Auth ושליחת מייל אימות (שימוש ב-VERIFY_REDIRECT_URL מסיפור 57)
     try:
         auth_res = supabase.auth.sign_up(
@@ -164,7 +174,7 @@ def register(body: RegisterRequest):
                 "id": user.id,
                 "email": email,
                 "full_name": full_name,
-                "role": "student",
+                "role": role,
             }
         ).execute()
     except Exception as error:
@@ -179,7 +189,7 @@ def register(body: RegisterRequest):
             "id": user.id,
             "email": email,
             "full_name": full_name,
-            "role": "student",
+            "role": role,
         },
     }
 
