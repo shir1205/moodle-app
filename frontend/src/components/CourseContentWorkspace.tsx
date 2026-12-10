@@ -22,16 +22,21 @@ interface Props {
 }
 
 export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-101' }) => {
-  const [role, setRole] = useState<UserRole>('LECTURER');
-  const auth: AuthContext = {
-    userId: role === 'LECTURER' ? 'lecturer-michal' : 'student-shira',
-    role,
-  };
+  const { currentUser, role: accountRole } = useAuth();
+  const role = accountRole?.toUpperCase() ?? '';
+  if (!currentUser || !['LECTURER', 'STUDENT', 'ADMIN'].includes(role)) {
+    return <div dir="rtl" className="p-6 text-center">יש להתחבר עם משתמש מורשה כדי לצפות בתוכן הקורס.</div>;
+  }
+  return <CourseContentSession key={`${currentUser.id}:${role}:${courseId}`} courseId={courseId} auth={{ userId: currentUser.id, role: role as UserRole }} userName={currentUser.name} />;
+};
+
+const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; userName: string }> = ({ courseId, auth, userName }) => {
+  const role = auth.role;
+  const canManageCourse = role === 'LECTURER' || role === 'ADMIN';
 
   const [units, setUnits] = useState<any[]>([]);
   const [materials, setMaterials] = useState<any[]>([]);
-  const { role: accountRole } = useAuth();
-  const canManageMaterials = accountRole?.toLowerCase() === 'lecturer';
+  const canManageMaterials = role === 'LECTURER';
   const [editingMaterial, setEditingMaterial] = useState<{
     id: string;
     title: string;
@@ -222,29 +227,11 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
 
   return (
     <div dir="rtl" className="max-w-5xl mx-auto p-6 space-y-6">
-      {/* Header & Role Switcher */}
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-4 rounded-xl shadow-sm border border-slate-200">
         <div>
           <h1 className="text-xl font-bold text-slate-900">תוכן קורס ומטלות — {courseId}</h1>
-          <p className="text-sm text-slate-500">משתמש פעיל: {auth.userId} ({role})</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setRole('LECTURER')}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition ${
-              role === 'LECTURER' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'
-            }`}
-          >
-            תצוגת מרצה
-          </button>
-          <button
-            onClick={() => setRole('STUDENT')}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition ${
-              role === 'STUDENT' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'
-            }`}
-          >
-            תצוגת סטודנט
-          </button>
+          <p className="text-sm text-slate-500">משתמש פעיל: {userName} ({role})</p>
         </div>
       </div>
 
@@ -261,7 +248,7 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
       )}
 
       {/* Lecturer Management Panel (Stories 19, 20, 22) */}
-      {role === 'LECTURER' && (
+      {canManageCourse && (
         <div className="grid md:grid-cols-3 gap-4">
           {/* Story 19: Create Unit */}
           <form onSubmit={handleCreateUnit} className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
@@ -469,7 +456,7 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
       {/* Assignments & Submissions Display (Stories 25 & 26) */}
       <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-4">
         <h2 className="text-lg font-bold text-slate-900">
-          {role === 'LECTURER' ? 'כל המטלות בקורס (כולל טיוטות)' : 'מטלות פתוחות להגשה'}
+          {canManageCourse ? 'כל המטלות בקורס (כולל טיוטות)' : 'מטלות פתוחות להגשה'}
         </h2>
         {assignments.length === 0 && <p className="text-sm text-slate-500">אין מטלות להצגה.</p>}
         <div className="space-y-3">
@@ -495,12 +482,12 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
 
                 {a.instructions && <p className="text-sm text-slate-600">{a.instructions}</p>}
 
-                {role === 'LECTURER' && a.status === 'published' && (
+                {canManageCourse && a.status === 'published' && (
                   <AssignmentGrading assignmentId={a.id} />
                 )}
 
                 {/* Lecturer Publish Action */}
-                {role === 'LECTURER' && a.status === 'draft' && (
+                {canManageCourse && a.status === 'draft' && (
                   <div>
                     <button
                       onClick={() => handlePublish(a.id)}

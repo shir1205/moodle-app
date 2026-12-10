@@ -3,7 +3,7 @@ import { authFetch } from "./apiClient";
 // @ts-ignore
 const API_BASE = (import.meta as any).env?.VITE_COURSES_API_URL || 'http://localhost:8002';
 
-export type UserRole = 'LECTURER' | 'STUDENT';
+export type UserRole = 'LECTURER' | 'STUDENT' | 'ADMIN';
 
 export interface AuthContext {
   userId: string;
@@ -11,19 +11,6 @@ export interface AuthContext {
   token?: string; // מוכן למיזוג ה-JWT של צוות 1
 }
 
-function buildHeaders(auth: AuthContext, isJson = true): HeadersInit {
-  const headers: Record<string, string> = {
-    'X-User-Id': auth.userId,
-    'X-User-Role': auth.role,
-  };
-  if (auth.token) {
-    headers['Authorization'] = `Bearer ${auth.token}`;
-  }
-  if (isJson) {
-    headers['Content-Type'] = 'application/json';
-  }
-  return headers;
-}
 
 async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -43,9 +30,8 @@ export async function createUnit(
   auth: AuthContext,
   data: { course_id: string; title: string; description: string; order_index: number }
 ) {
-  const res = await fetch(`${API_BASE}/api/units`, {
+  const res = await authFetch(`${API_BASE}/api/units`, {
     method: 'POST',
-    headers: buildHeaders(auth, true),
     body: JSON.stringify(data),
   });
   return handleResponse(res);
@@ -62,9 +48,8 @@ export async function uploadMaterial(
   courseId: string,
   formData: FormData
 ) {
-  const res = await fetch(`${API_BASE}/api/courses/${courseId}/materials`, {
+  const res = await authFetch(`${API_BASE}/api/courses/${courseId}/materials`, {
     method: 'POST',
-    headers: buildHeaders(auth, false), // ללא Content-Type כדי שהדפדפן יגדיר boundary לקובץ
     body: formData,
   });
   return handleResponse(res);
@@ -72,8 +57,7 @@ export async function uploadMaterial(
 
 // --- Stories 22 & 25: Assignments (Draft / Published) ---
 export async function fetchAssignments(auth: AuthContext, courseId: string) {
-  const res = await fetch(`${API_BASE}/api/courses/${courseId}/assignments`, {
-    headers: buildHeaders(auth, false),
+  const res = await authFetch(`${API_BASE}/api/courses/${courseId}/assignments`, {
   });
   return handleResponse<any[]>(res);
 }
@@ -90,18 +74,16 @@ export async function createAssignment(
     status: 'draft' | 'published';
   }
 ) {
-  const res = await fetch(`${API_BASE}/api/assignments`, {
+  const res = await authFetch(`${API_BASE}/api/assignments`, {
     method: 'POST',
-    headers: buildHeaders(auth, true),
     body: JSON.stringify(data),
   });
   return handleResponse(res);
 }
 
 export async function publishAssignment(auth: AuthContext, assignmentId: string) {
-  const res = await fetch(`${API_BASE}/api/assignments/${assignmentId}/publish`, {
+  const res = await authFetch(`${API_BASE}/api/assignments/${assignmentId}/publish`, {
     method: 'PATCH',
-    headers: buildHeaders(auth, false),
   });
   return handleResponse(res);
 }
@@ -125,9 +107,12 @@ export async function submitSolution(
   return handleResponse(res);
 }
 
-export async function fetchStudentSubmission(assignmentId: string, studentId: string) {
-  const res = await fetch(
-    `${API_BASE}/api/assignments/${assignmentId}/submissions?student_id=${encodeURIComponent(studentId)}`
+export async function fetchStudentSubmission(
+  assignmentId: string,
+  studentId: string
+) {
+  const res = await authFetch(
+    `${API_BASE}/api/assignments/${encodeURIComponent(assignmentId)}/submissions?student_id=${encodeURIComponent(studentId)}`
   );
   return handleResponse<any[]>(res);
 }
