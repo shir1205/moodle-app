@@ -216,13 +216,18 @@ def login(payload: LoginRequest):
                 detail=f"החשבון נעול זמנית עקב ריבוי ניסיונות כושלים. נסה שוב בעוד {remaining_minutes} דקות.",
             )
 
-    # 2. אימות סיסמה מול Supabase Auth
+        login_error = None
     try:
         auth_res = supabase.auth.sign_in_with_password(
             {"email": email, "password": payload.password}
         )
-    except Exception:
+    except Exception as exc:
         auth_res = None
+        login_error = exc
+
+    # מייל שעדיין לא אומת אינו סיסמה שגויה: לא סופרים ניסיון ולא נועלים
+    if login_error is not None and is_email_not_confirmed(login_error):
+        raise HTTPException(status_code=403, detail=EMAIL_NOT_CONFIRMED_MESSAGE)
 
     # 3. טיפול בכישלון התחברות: עדכון מונה ונעילה אחרי 5 ניסיונות
     if not auth_res or not auth_res.user:
