@@ -108,7 +108,7 @@ def test_feedback_fallback_on_gemini_error(monkeypatch):
 
 def test_feedback_missing_course_materials_adds_note(monkeypatch):
     ai_main.app.dependency_overrides[get_current_user] = _override_user
-    monkeypatch.setattr(ai_main, "get_mock_materials", lambda _course_id: [])
+    monkeypatch.setattr(ai_main, "get_course_materials", lambda _course_id: [])
 
     mock_payload = json.dumps(
         {
