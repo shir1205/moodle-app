@@ -3,38 +3,35 @@ from fastapi.testclient import TestClient
 
 from main import app
 
-
 client = TestClient(app)
 
 
 def test_create_assignment_as_draft():
     mock_supabase = MagicMock()
-
     mock_supabase.table.return_value.insert.return_value.execute.return_value.data = [
         {
-            "id": "test-123",
+            "id": "assign-test1234",
             "course_id": "course-1",
             "unit_id": "unit-1",
             "title": "מטלת בדיקה",
             "instructions": "פתרו את השאלות",
             "due_date": "2026-12-15T23:59:00+02:00",
             "max_grade": 100,
-            "allowed_formats": [".pdf"],
             "status": "draft",
+            "created_by": "lecturer-michal",
         }
     ]
 
-    with patch("main.get_supabase", return_value=mock_supabase):
+    with patch("main.supabase", mock_supabase):
         response = client.post(
-            "/assignments",
+            "/api/assignments",
             json={
-                "courseId": "course-1",
-                "unitId": "unit-1",
+                "course_id": "course-1",
+                "unit_id": "unit-1",
                 "title": "מטלת בדיקה",
                 "instructions": "פתרו את השאלות",
-                "dueDate": "2026-12-15T23:59:00+02:00",
-                "maxGrade": 100,
-                "allowedFormats": [".pdf"],
+                "due_date": "2026-12-15T23:59:00+02:00",
+                "max_grade": 100,
                 "status": "draft",
             },
         )
@@ -43,19 +40,20 @@ def test_create_assignment_as_draft():
     assert response.json()["status"] == "draft"
 
     inserted_data = mock_supabase.table.return_value.insert.call_args.args[0]
-
     assert inserted_data["title"] == "מטלת בדיקה"
     assert inserted_data["status"] == "draft"
     assert inserted_data["course_id"] == "course-1"
     assert inserted_data["id"]
+
+
 def test_create_assignment_with_short_title():
     response = client.post(
-        "/assignments",
+        "/api/assignments",
         json={
-            "courseId": "course-1",
-            "unitId": "unit-1",
+            "course_id": "course-1",
+            "unit_id": "unit-1",
             "title": "AB",
-            "dueDate": "2026-12-15T23:59:00+02:00",
+            "due_date": "2026-12-15T23:59:00+02:00",
         },
     )
 
@@ -68,14 +66,14 @@ def test_create_assignment_when_database_fails():
         "Database unavailable"
     )
 
-    with patch("main.get_supabase", return_value=mock_supabase):
+    with patch("main.supabase", mock_supabase):
         response = client.post(
-            "/assignments",
+            "/api/assignments",
             json={
-                "courseId": "course-1",
-                "unitId": "unit-1",
+                "course_id": "course-1",
+                "unit_id": "unit-1",
                 "title": "מטלת בדיקה",
-                "dueDate": "2026-12-15T23:59:00+02:00",
+                "due_date": "2026-12-15T23:59:00+02:00",
             },
         )
 
