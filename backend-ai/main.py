@@ -84,7 +84,7 @@ def ask_gemini(question: str) -> str:
     # סיפור 79: מחכים לתשובה לכל היותר 5 שניות
     response = call_with_timeout(
         lambda: client.models.generate_content(
-            model=os.environ.get("GOOGLE_AI_MODEL", "gemini-2.5-flash"),
+            model=os.environ.get("GOOGLE_AI_MODEL", "gemini-3.5-flash-lite"),
             contents=question,
         )
     )
@@ -92,7 +92,7 @@ def ask_gemini(question: str) -> str:
 
 
 @app.post("/ask")
-def ask(q: Question):
+def ask(q: Question, current_user: dict = Depends(get_current_user)):
     """שולח שאלה ל-Google AI ומחזיר את התשובה.
     סיפור 45: אם ה-AI לא זמין, מוחזרת הודעת גיבוי עם fallback=true."""
     if not q.question.strip():
@@ -101,7 +101,7 @@ def ask(q: Question):
 
 
 @app.post("/api/ai/navigate")
-def navigate(q: Question):
+def navigate(q: Question, current_user: dict = Depends(get_current_user)):
     """סיפור 44: שאלת ניווט - מחזיר הסבר וקישור למסך המתאים."""
     if not q.question.strip():
         raise HTTPException(status_code=400, detail="Question must not be empty")
@@ -131,8 +131,20 @@ class ChatResponse(BaseModel):
     fallback_reason: str | None = None
 
 
+def _user_id(current_user: dict) -> str:
+    return str(current_user.get("user_id") or current_user.get("id") or "")
+
+
+def _check_conversation_owner(conv: dict, current_user: dict) -> None:
+    """שיחה שייכת למשתמש שיצר אותה בלבד (אדמין יכול לצפות בכל שיחה)."""
+    if current_user.get("role") == "admin":
+        return
+    if str(conv.get("user_id")) != _user_id(current_user):
+        raise HTTPException(status_code=403, detail="אין לך הרשאה לצפות בשיחה זו")
+
+
 @app.post("/api/ai/chat", response_model=ChatResponse)
-def ai_chat(req: ChatRequest):
+def ai_chat(req: ChatRequest, current_user: dict = Depends(get_current_user)):
     """Story 42: מענה לשאלות לימודיות עם דוגמאות | Story 43: שמירת הקשר שיחה"""
     incoming_message = (req.message or "").strip()
     incoming_history: list[ChatMessage] = []
@@ -155,6 +167,8 @@ def ai_chat(req: ChatRequest):
 
     # שליפת היסטוריית שיחה קודמת (Story 43)
     existing_conv = get_mock_conversation(conv_id)
+    if existing_conv:
+        _check_conversation_owner(existing_conv, current_user)
     history_lines = []
     if existing_conv:
         for msg in existing_conv["messages"]:
@@ -194,12 +208,11 @@ def ai_chat(req: ChatRequest):
         raw_text = ask_gemini(prompt)
         if not raw_text:
             raise RuntimeError("Empty response from Gemini")
-    except HTTPException:
-        raise
     except Exception as error:
         # Fallback במקרה של עומס, חריגה מזמן התגובה או מ-Rate Limit (סיפורים 45, 79)
         is_fallback = True
         fallback_reason = classify_error(error)
+        logger.warning("Chat fallback (%s): %s", fallback_reason, error)
         raw_text = (
             f"התקבלה שאלתך: \"{incoming_message}\".\n"
             f"{FALLBACK_NOTICES[fallback_reason]} "
@@ -221,6 +234,7 @@ def ai_chat(req: ChatRequest):
         assistant_answer=raw_text,
         examples=examples,
         course_id=req.course_id,
+        user_id=_user_id(current_user),
     )
 
     return ChatResponse(
@@ -234,11 +248,14 @@ def ai_chat(req: ChatRequest):
 
 
 @app.get("/api/ai/conversations/{conversation_id}")
-def get_conversation_history(conversation_id: str):
-    """Story 43: שליפת היסטוריית הודעות של שיחה קיימת"""
+def get_conversation_history(
+    conversation_id: str, current_user: dict = Depends(get_current_user)
+):
+    """Story 43: שליפת היסטוריית הודעות של שיחה קיימת (רק של המשתמש המחובר)"""
     conv = get_mock_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    _check_conversation_owner(conv, current_user)
     return conv
 
 

@@ -89,6 +89,9 @@ export const AI_CONFIG = {
   MAX_SUMMARY_INPUT_CHARS: 8000,
   BUSY_FALLBACK_MESSAGE: 'שירות ה-AI עמוס כרגע, ניתן לצפות בנתוני הגרפים ולנסות שוב בעוד מספר דקות',
   DISCLAIMER_TEXT: 'משוב אוטומטי לצורכי למידה בלבד ואינו מהווה ציון רשמי או תחליף לבדיקת המתרגל.',
+  // backend-ai service (team 3). Every request carries the user's JWT.
+  AI_API_URL: ((import.meta as any).env?.VITE_AI_API_URL as string) || 'http://localhost:8003',
+  LOGIN_REQUIRED_MESSAGE: 'כדי להשתמש בעוזר החכם יש להתחבר מחדש למערכת',
   SIMULATED_RESPONSE_LATENCY_MS: 950,
 } as const;
 
