@@ -1,7 +1,7 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
+ *
  * AssignmentService for CampuScope
  * Handles assignment creation, publishing, submissions, live deadline checks,
  * lecturer grading, and notification triggering.
@@ -13,6 +13,24 @@ import { SEED_ASSIGNMENTS, SEED_SUBMISSIONS, SEED_USERS } from '../data/seedData
 import { NotificationService } from './notificationService';
 import { CourseService } from './courseService';
 import { ACADEMIC_THRESHOLDS, ROLES } from '../config/constants';
+
+const API_BASE =
+  (import.meta as any).env?.VITE_COURSES_API_URL || 'http://localhost:8002';
+
+function getAuthHeaders(): Record<string, string> {
+  const token =
+    localStorage.getItem('token') ||
+    localStorage.getItem('access_token') ||
+    localStorage.getItem('campuscope_token') ||
+    '';
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (token) {
+    headers.Authorization = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
+  }
+  return headers;
+}
 
 export class AssignmentService {
   private static init(): void {
@@ -26,20 +44,31 @@ export class AssignmentService {
 
   static getAssignments(courseId?: string): Assignment[] {
     this.init();
-    const all = StorageService.get<Assignment[]>(StorageService.keys.ASSIGNMENTS, SEED_ASSIGNMENTS);
+    const all = StorageService.get<Assignment[]>(
+      StorageService.keys.ASSIGNMENTS,
+      SEED_ASSIGNMENTS
+    );
     if (!courseId) return all;
     return all.filter((a) => a.courseId === courseId);
   }
+
   static async getAssignmentsFromApi(courseId?: string): Promise<Assignment[]> {
-    const response = await fetch('http://localhost:8002/assignments');
+    const url = courseId
+      ? `${API_BASE}/api/courses/${encodeURIComponent(courseId)}/assignments`
+      : `${API_BASE}/api/assignments`;
+
+    const response = await fetch(url, {
+      headers: getAuthHeaders(),
+    });
 
     if (!response.ok) {
       throw new Error(`Failed to load assignments: ${response.status}`);
     }
 
     const data = await response.json();
+    const list = Array.isArray(data) ? data : [];
 
-    return data
+    return list
       .map((item: any): Assignment => ({
         id: item.id,
         courseId: item.course_id,
@@ -48,13 +77,11 @@ export class AssignmentService {
         instructions: item.instructions,
         dueDate: item.due_date,
         maxGrade: item.max_grade,
-        allowedFormats: item.allowed_formats,
+        allowedFormats: item.allowed_formats || ['.pdf', '.zip'],
         status: item.status,
         createdAt: item.created_at,
       }))
-      .filter((assignment: Assignment) =>
-        !courseId || assignment.courseId === courseId
-      );
+      .filter((assignment: Assignment) => !courseId || assignment.courseId === courseId);
   }
 
   static getAssignmentById(assignmentId: string): Assignment | undefined {
@@ -63,7 +90,7 @@ export class AssignmentService {
     return all.find((a) => a.id === assignmentId);
   }
 
-  static createAssignment(params: {
+  static async createAssignment(params: {
     courseId: string;
     unitId: string;
     title: string;
@@ -72,7 +99,7 @@ export class AssignmentService {
     maxGrade?: number;
     allowedFormats?: string[];
     status?: 'published' | 'draft';
-  }): { success: boolean; assignment?: Assignment; error?: string } {
+  }): Promise<{ success: boolean; assignment?: Assignment; error?: string }> {
     this.init();
 
     if (!params.title || !params.title.trim()) {
@@ -89,12 +116,21 @@ export class AssignmentService {
     }
 
     if (params.status === 'published' && dueTime <= Date.now()) {
-      return { success: false, error: 'מועד ההגשה אינו יכול להיות בעבר בעת פרסום מטלה' };
+      return {
+        success: false,
+        error: 'מועד ההגשה אינו יכול להיות בעבר בעת פרסום מטלה',
+      };
     }
 
     const maxGrade = params.maxGrade ?? ACADEMIC_THRESHOLDS.MAX_GRADE_DEFAULT;
-    if (maxGrade < ACADEMIC_THRESHOLDS.MAX_GRADE_MIN_ALLOWED || maxGrade > ACADEMIC_THRESHOLDS.MAX_GRADE_MAX_ALLOWED) {
-      return { success: false, error: `ציון מקסימלי חייב להיות בין ${ACADEMIC_THRESHOLDS.MAX_GRADE_MIN_ALLOWED} ל-${ACADEMIC_THRESHOLDS.MAX_GRADE_MAX_ALLOWED}` };
+    if (
+      maxGrade < ACADEMIC_THRESHOLDS.MAX_GRADE_MIN_ALLOWED ||
+      maxGrade > ACADEMIC_THRESHOLDS.MAX_GRADE_MAX_ALLOWED
+    ) {
+      return {
+        success: false,
+        error: `ציון מקסימלי חייב להיות בין ${ACADEMIC_THRESHOLDS.MAX_GRADE_MIN_ALLOWED} ל-${ACADEMIC_THRESHOLDS.MAX_GRADE_MAX_ALLOWED}`,
+      };
     }
 
     const newAssignment: Assignment = {
@@ -105,9 +141,10 @@ export class AssignmentService {
       instructions: params.instructions || '',
       dueDate: new Date(params.dueDate).toISOString(),
       maxGrade,
-      allowedFormats: params.allowedFormats && params.allowedFormats.length > 0
-        ? params.allowedFormats
-        : ['.pdf', '.zip'],
+      allowedFormats:
+        params.allowedFormats && params.allowedFormats.length > 0
+          ? params.allowedFormats
+          : ['.pdf', '.zip'],
       status: params.status || 'published',
       createdAt: new Date().toISOString(),
     };
@@ -116,36 +153,43 @@ export class AssignmentService {
     all.push(newAssignment);
     StorageService.set(StorageService.keys.ASSIGNMENTS, all);
 
-    // If published, notify enrolled students and course TAs
     if (newAssignment.status === 'published') {
-      const course = CourseService.getCourseById(params.courseId);
-      if (course) {
-        course.enrolledStudentIds.forEach((studentId) => {
-          NotificationService.createNotification({
-            userId: studentId,
-            type: 'assignment',
-            title: `מטלה חדשה: ${newAssignment.title}`,
-            content: `פורסמה מטלה חדשה בקורס "${course.title}". מועד ההגשה: ${new Date(newAssignment.dueDate).toLocaleString('he-IL')}.`,
-            link: `/courses/${course.id}/assignments/${newAssignment.id}`,
+      try {
+        const course = await CourseService.getCourseById(params.courseId);
+        if (course) {
+          course.enrolledStudentIds.forEach((studentId) => {
+            NotificationService.createNotification({
+              userId: studentId,
+              type: 'assignment',
+              title: `מטלה חדשה: ${newAssignment.title}`,
+              content: `פורסמה מטלה חדשה בקורס "${course.title}". מועד ההגשה: ${new Date(
+                newAssignment.dueDate
+              ).toLocaleString('he-IL')}.`,
+              link: `/courses/${course.id}/assignments/${newAssignment.id}`,
+            });
           });
-        });
 
-        // Notify TAs assigned to this course
-        const allUsers = StorageService.get<User[]>(StorageService.keys.USERS, SEED_USERS);
-        const courseTAs = allUsers.filter(
-          (u) =>
-            u.role === ROLES.TA &&
-            (u.assignedCourseIds?.includes(params.courseId) || u.assignedCourseIds?.length === 0)
-        );
-        courseTAs.forEach((ta) => {
-          NotificationService.createNotification({
-            userId: ta.id,
-            type: 'assignment',
-            title: `פורסמה מטלה חדשה לבדיקה: ${newAssignment.title}`,
-            content: `פורסמה מטלה חדשה לבדיקה בקורס "${course.title}". מועד ההגשה: ${new Date(newAssignment.dueDate).toLocaleString('he-IL')}.`,
-            link: `/lecturer/grading`,
+          const allUsers = StorageService.get<User[]>(StorageService.keys.USERS, SEED_USERS);
+          const courseTAs = allUsers.filter(
+            (u) =>
+              u.role === ROLES.TA &&
+              (u.assignedCourseIds?.includes(params.courseId) ||
+                u.assignedCourseIds?.length === 0)
+          );
+          courseTAs.forEach((ta) => {
+            NotificationService.createNotification({
+              userId: ta.id,
+              type: 'assignment',
+              title: `פורסמה מטלה חדשה לבדיקה: ${newAssignment.title}`,
+              content: `פורסמה מטלה חדשה לבדיקה בקורס "${course.title}". מועד ההגשה: ${new Date(
+                newAssignment.dueDate
+              ).toLocaleString('he-IL')}.`,
+              link: `/lecturer/grading`,
+            });
           });
-        });
+        }
+      } catch {
+        // Ignore course lookup failure during local notification fanout
       }
     }
 
@@ -154,19 +198,31 @@ export class AssignmentService {
 
   static getSubmissionsForAssignment(assignmentId: string): Submission[] {
     this.init();
-    const all = StorageService.get<Submission[]>(StorageService.keys.SUBMISSIONS, SEED_SUBMISSIONS);
+    const all = StorageService.get<Submission[]>(
+      StorageService.keys.SUBMISSIONS,
+      SEED_SUBMISSIONS
+    );
     return all.filter((s) => s.assignmentId === assignmentId);
   }
 
-  static getStudentSubmission(assignmentId: string, studentId: string): Submission | undefined {
+  static getStudentSubmission(
+    assignmentId: string,
+    studentId: string
+  ): Submission | undefined {
     this.init();
-    const all = StorageService.get<Submission[]>(StorageService.keys.SUBMISSIONS, SEED_SUBMISSIONS);
+    const all = StorageService.get<Submission[]>(
+      StorageService.keys.SUBMISSIONS,
+      SEED_SUBMISSIONS
+    );
     return all.find((s) => s.assignmentId === assignmentId && s.studentId === studentId);
   }
 
   static getStudentAllSubmissions(studentId: string): Submission[] {
     this.init();
-    const all = StorageService.get<Submission[]>(StorageService.keys.SUBMISSIONS, SEED_SUBMISSIONS);
+    const all = StorageService.get<Submission[]>(
+      StorageService.keys.SUBMISSIONS,
+      SEED_SUBMISSIONS
+    );
     return all.filter((s) => s.studentId === studentId);
   }
 
@@ -174,14 +230,14 @@ export class AssignmentService {
     return new Date(dueDateIso).getTime() > Date.now();
   }
 
-  static submitAssignment(params: {
+  static async submitAssignment(params: {
     assignmentId: string;
     courseId: string;
     studentId: string;
     studentName: string;
     fileName: string;
     fileSize: string;
-  }): { success: boolean; submission?: Submission; error?: string } {
+  }): Promise<{ success: boolean; submission?: Submission; error?: string }> {
     this.init();
     const assignment = this.getAssignmentById(params.assignmentId);
     if (!assignment) {
@@ -199,7 +255,10 @@ export class AssignmentService {
       };
     }
 
-    const allSubmissions = StorageService.get<Submission[]>(StorageService.keys.SUBMISSIONS, SEED_SUBMISSIONS);
+    const allSubmissions = StorageService.get<Submission[]>(
+      StorageService.keys.SUBMISSIONS,
+      SEED_SUBMISSIONS
+    );
     const existingIndex = allSubmissions.findIndex(
       (s) => s.assignmentId === params.assignmentId && s.studentId === params.studentId
     );
@@ -219,7 +278,6 @@ export class AssignmentService {
     };
 
     if (existingIndex >= 0) {
-      // Retain existing grade if replacing file before deadline
       if (allSubmissions[existingIndex].grade !== undefined) {
         submissionData.grade = allSubmissions[existingIndex].grade;
         submissionData.feedback = allSubmissions[existingIndex].feedback;
@@ -232,33 +290,36 @@ export class AssignmentService {
 
     StorageService.set(StorageService.keys.SUBMISSIONS, allSubmissions);
 
-    // Notify lecturer
-    const course = CourseService.getCourseById(params.courseId);
-    if (course) {
-      NotificationService.createNotification({
-        userId: course.lecturerId,
-        type: 'assignment',
-        title: `הגשה חדשה: ${params.studentName}`,
-        content: `הסטודנט/ית ${params.studentName} הגיש/ה את מטלה "${assignment.title}" בקורס "${course.title}".`,
-        link: `/lecturer/grading`,
-      });
-
-      // Notify course TAs
-      const allUsers = StorageService.get<User[]>(StorageService.keys.USERS, SEED_USERS);
-      const courseTAs = allUsers.filter(
-        (u) =>
-          u.role === ROLES.TA &&
-          (u.assignedCourseIds?.includes(params.courseId) || u.assignedCourseIds?.length === 0)
-      );
-      courseTAs.forEach((ta) => {
+    try {
+      const course = await CourseService.getCourseById(params.courseId);
+      if (course) {
         NotificationService.createNotification({
-          userId: ta.id,
+          userId: course.lecturerId,
           type: 'assignment',
-          title: `התקבלה הגשה חדשה מ-${params.studentName} במטלה: ${assignment.title}`,
-          content: `הסטודנט/ית ${params.studentName} הגיש/ה פתרון למטלה "${assignment.title}" בקורס "${course.title}". ממתין לבדיקה.`,
+          title: `הגשה חדשה: ${params.studentName}`,
+          content: `הסטודנט/ית ${params.studentName} הגיש/ה את מטלה "${assignment.title}" בקורס "${course.title}".`,
           link: `/lecturer/grading`,
         });
-      });
+
+        const allUsers = StorageService.get<User[]>(StorageService.keys.USERS, SEED_USERS);
+        const courseTAs = allUsers.filter(
+          (u) =>
+            u.role === ROLES.TA &&
+            (u.assignedCourseIds?.includes(params.courseId) ||
+              u.assignedCourseIds?.length === 0)
+        );
+        courseTAs.forEach((ta) => {
+          NotificationService.createNotification({
+            userId: ta.id,
+            type: 'assignment',
+            title: `התקבלה הגשה חדשה מ-${params.studentName} במטלה: ${assignment.title}`,
+            content: `הסטודנט/ית ${params.studentName} הגיש/ה פתרון למטלה "${assignment.title}" בקורס "${course.title}". ממתין לבדיקה.`,
+            link: `/lecturer/grading`,
+          });
+        });
+      }
+    } catch {
+      // Ignore course lookup failure during local notification fanout
     }
 
     return { success: true, submission: submissionData };
@@ -295,22 +356,27 @@ export class AssignmentService {
     all = all.filter((a) => a.id !== assignmentId);
     StorageService.set(StorageService.keys.ASSIGNMENTS, all);
 
-    // Also remove associated submissions
-    const allSubs = StorageService.get<Submission[]>(StorageService.keys.SUBMISSIONS, SEED_SUBMISSIONS);
+    const allSubs = StorageService.get<Submission[]>(
+      StorageService.keys.SUBMISSIONS,
+      SEED_SUBMISSIONS
+    );
     const filteredSubs = allSubs.filter((s) => s.assignmentId !== assignmentId);
     StorageService.set(StorageService.keys.SUBMISSIONS, filteredSubs);
 
     return { success: true };
   }
 
-  static gradeSubmission(params: {
+  static async gradeSubmission(params: {
     submissionId: string;
     grade: number;
     feedback: string;
     gradedBy: string;
-  }): { success: boolean; submission?: Submission; error?: string } {
+  }): Promise<{ success: boolean; submission?: Submission; error?: string }> {
     this.init();
-    const all = StorageService.get<Submission[]>(StorageService.keys.SUBMISSIONS, SEED_SUBMISSIONS);
+    const all = StorageService.get<Submission[]>(
+      StorageService.keys.SUBMISSIONS,
+      SEED_SUBMISSIONS
+    );
     const index = all.findIndex((s) => s.id === params.submissionId);
     if (index === -1) {
       return { success: false, error: 'ההגשה לא נמצאה' };
@@ -333,18 +399,25 @@ export class AssignmentService {
     all[index] = sub;
     StorageService.set(StorageService.keys.SUBMISSIONS, all);
 
-    // Publish notification to the student
-    const course = CourseService.getCourseById(sub.courseId);
-    NotificationService.createNotification({
-      userId: sub.studentId,
-      type: 'grade',
-      title: `פורסם ציון במטלה: ${assignment ? assignment.title : ''}`,
-      content: `${params.gradedBy} בדק/ה את הגשתך. הציון שהתקבל: ${params.grade}/${maxGrade}. ${params.feedback ? `משוב: "${params.feedback.substring(0, 60)}..."` : ''}`,
-      link: `/courses/${sub.courseId}/assignments/${sub.assignmentId}`,
-    });
+    try {
+      const course = await CourseService.getCourseById(sub.courseId);
+      NotificationService.createNotification({
+        userId: sub.studentId,
+        type: 'grade',
+        title: `פורסם ציון במטלה: ${assignment ? assignment.title : ''}`,
+        content: `${params.gradedBy} בדק/ה את הגשתך. הציון שהתקבל: ${params.grade}/${maxGrade}. ${
+          params.feedback ? `משוב: "${params.feedback.substring(0, 60)}..."` : ''
+        }`,
+        link: `/courses/${sub.courseId}/assignments/${sub.assignmentId}`,
+      });
+      void course;
+    } catch {
+      // Ignore course lookup failure
+    }
 
     return { success: true, submission: sub };
   }
+
   static async createDraftAssignment(params: {
     courseId: string;
     unitId: string;
@@ -354,24 +427,22 @@ export class AssignmentService {
     maxGrade?: number;
     allowedFormats?: string[];
   }): Promise<Assignment> {
-    const response = await fetch(
-      'http://localhost:8002/assignments',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ...params,
-          status: 'draft',
-        }),
-      }
-    );
+    const response = await fetch(`${API_BASE}/api/assignments`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({
+        course_id: params.courseId,
+        unit_id: params.unitId || null,
+        title: params.title,
+        instructions: params.instructions,
+        due_date: params.dueDate,
+        max_grade: params.maxGrade ?? ACADEMIC_THRESHOLDS.MAX_GRADE_DEFAULT,
+        status: 'draft',
+      }),
+    });
 
     if (!response.ok) {
-      throw new Error(
-        `Failed to create assignment: ${response.status}`
-      );
+      throw new Error(`Failed to create assignment: ${response.status}`);
     }
 
     const data = await response.json();
@@ -384,7 +455,7 @@ export class AssignmentService {
       instructions: data.instructions,
       dueDate: data.due_date,
       maxGrade: data.max_grade,
-      allowedFormats: data.allowed_formats,
+      allowedFormats: params.allowedFormats || ['.pdf', '.zip'],
       status: data.status,
       createdAt: data.created_at,
     };
