@@ -353,9 +353,15 @@ def ai_feedback(
             detail="יש להשלים את שדה הפתרון החסר לפני קבלת משוב",
         )
 
+    no_materials_note: str | None = None
     materials_text = ""
     if req.course_id:
         materials_text = materials_prompt_block(get_course_materials(req.course_id))
+        if not materials_text:
+            no_materials_note = (
+                f"לא נמצאו חומרי לימוד עבור הקורס ({req.course_id}); "
+                "המשוב מבוסס על השאלה והפתרון בלבד."
+            )
 
     assignment_line = f"\nמזהה מטלה: {req.assignment_id}" if req.assignment_id else ""
 
@@ -416,6 +422,9 @@ def ai_feedback(
             if str(item).strip()
         ]) or ["מומלץ לבדוק מקרי קצה ולאמת כל שלב מול הגדרות השאלה"]
 
+        if no_materials_note:
+            improvement_suggestions.insert(0, no_materials_note)
+
         return FeedbackResponse(
             user_id=str(current_user.get("user_id", "")),
             course_id=req.course_id,
@@ -430,17 +439,25 @@ def ai_feedback(
         raise
     except Exception as error:
         reason = classify_error(error)  # סיפור 79: timeout / rate_limit / unavailable
+        notice = FALLBACK_NOTICES.get(reason, "").strip()
+        fallback_line = (
+            f"{notice} " if notice else ""
+        ) + (
+            "השירות אינו זמין כרגע ומוצגת תשובת גיבוי; "
+            "נסי שוב מאוחר יותר או בדקי ידנית מקרי קצה ותנאי עצירה."
+        )
+        fallback_suggestions = [fallback_line]
+        if no_materials_note:
+            fallback_suggestions.insert(0, no_materials_note)
+
         return FeedbackResponse(
             user_id=str(current_user.get("user_id", "")),
             course_id=req.course_id,
             assignment_id=req.assignment_id,
-            positive_points=["התקבל ניסיון פתרון מסודר המכוון לשאלה"],
+            positive_points=[],
             logical_errors=[],
-            improvement_suggestions=[
-                FALLBACK_NOTICES[reason],
-                "בינתיים מומלץ לבדוק מקרי קצה ותנאי עצירה/הנחות בסיס ידנית",
-            ],
-            is_logical_valid=True,
+            improvement_suggestions=fallback_suggestions,
+            is_logical_valid=False,
             is_fallback=True,
             fallback_reason=reason,
         )

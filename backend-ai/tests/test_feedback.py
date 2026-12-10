@@ -96,4 +96,41 @@ def test_feedback_fallback_on_gemini_error(monkeypatch):
     assert resp.status_code == 200
     data = resp.json()
     assert data["is_fallback"] is True
+    assert data["is_logical_valid"] is False
+    assert data["logical_errors"] == []
+    assert data["positive_points"] == []
+    assert any(
+        "אינו זמין" in s or "גיבוי" in s
+        for s in data["improvement_suggestions"]
+    )
+    ai_main.app.dependency_overrides.clear()
+
+
+def test_feedback_missing_course_materials_adds_note(monkeypatch):
+    ai_main.app.dependency_overrides[get_current_user] = _override_user
+    monkeypatch.setattr(ai_main, "get_course_materials", lambda _course_id: [])
+
+    mock_payload = json.dumps(
+        {
+            "positive_points": ["הסבר ברור"],
+            "logical_errors": [],
+            "improvement_suggestions": ["להוסיף דוגמה"],
+        }
+    )
+    monkeypatch.setattr(ai_main, "ask_gemini", lambda _prompt: mock_payload)
+
+    resp = client.post(
+        "/api/ai/feedback",
+        json={
+            "question": "שאלה כלשהי",
+            "solution": "פתרון כלשהו",
+            "course_id": "UNKNOWN_COURSE",
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert any(
+        "UNKNOWN_COURSE" in s or "חומרי לימוד" in s
+        for s in data["improvement_suggestions"]
+    )
     ai_main.app.dependency_overrides.clear()
