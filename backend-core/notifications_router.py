@@ -110,7 +110,17 @@ async def create_notification(
     payload: NotificationCreate,
     current_user: dict = Depends(get_current_user),
 ):
-    target_user_id = payload.user_id or current_user["user_id"]
+    current_user_id = str(current_user["user_id"]).strip()
+    requested_user_id = (payload.user_id or "").strip()
+    target_user_id = requested_user_id or current_user_id
+    role = (current_user.get("role") or "").strip().lower()
+
+    if target_user_id != current_user_id and role not in {"lecturer", "admin"}:
+        raise HTTPException(
+            status_code=403,
+            detail="אין לך הרשאה לשלוח התראה למשתמש אחר",
+        )
+
     try:
         supabase = get_supabase()
         row = {
