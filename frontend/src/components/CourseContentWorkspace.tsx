@@ -1,5 +1,5 @@
 import { AssignmentGrading } from './AssignmentGrading';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
   AuthContext,
@@ -18,20 +18,25 @@ import {
 } from '../services/coursesApi';
 
 interface Props {
-  courseId?: string;
+  courseId: string;
 }
 
-export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-101' }) => {
-  const [role, setRole] = useState<UserRole>('LECTURER');
+export const CourseContentWorkspace: React.FC<Props> = ({ courseId }) => {
+  const { currentUser, role: accountRole } = useAuth();
+
+  const normalizedRole: UserRole =
+    accountRole?.toUpperCase() === 'STUDENT' ? 'STUDENT' : 'LECTURER';
+  const effectiveUserId = currentUser?.id || '';
+
   const auth: AuthContext = {
-    userId: role === 'LECTURER' ? 'lecturer-michal' : 'student-shira',
-    role,
+    userId: effectiveUserId,
+    role: normalizedRole,
   };
 
   const [units, setUnits] = useState<any[]>([]);
   const [materials, setMaterials] = useState<any[]>([]);
-  const { role: accountRole } = useAuth();
-  const canManageMaterials = accountRole?.toLowerCase() === 'lecturer';
+  const canManageMaterials =
+    accountRole?.toLowerCase() === 'lecturer' || accountRole?.toLowerCase() === 'admin';
   const [editingMaterial, setEditingMaterial] = useState<{
     id: string;
     title: string;
@@ -66,7 +71,8 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
     setTimeout(() => setFeedback(null), 5000);
   };
 
-  const loadAllData = async () => {
+  const loadAllData = useCallback(async () => {
+    if (!courseId) return;
     try {
       const [uData, mData, aData] = await Promise.all([
         fetchUnits(courseId),
@@ -82,11 +88,11 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
         setAssignUnitId(uData[0].id);
       }
 
-      if (role === 'STUDENT') {
+      if (normalizedRole === 'STUDENT' && effectiveUserId) {
         const subsMap: Record<string, any> = {};
         await Promise.all(
           aData.map(async (a: any) => {
-            const subs = await fetchStudentSubmission(a.id, auth.userId);
+            const subs = await fetchStudentSubmission(a.id, effectiveUserId);
             if (subs.length > 0) subsMap[a.id] = subs[0];
           })
         );
@@ -95,11 +101,11 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
     } catch (e: any) {
       showMsg('err', e.message);
     }
-  };
+  }, [courseId, normalizedRole, effectiveUserId, matUnitId]);
 
   useEffect(() => {
     loadAllData();
-  }, [role, courseId]);
+  }, [loadAllData]);
 
   // Handlers
   const handleCreateUnit = async (e: React.FormEvent) => {
@@ -151,7 +157,12 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
       });
       setAssignTitle('');
       setAssignInstructions('');
-      showMsg('ok', status === 'draft' ? 'המטלה נשמרה כטיוטה (מוסתרת מסטודנטים)' : 'המטלה פורסמה לסטודנטים');
+      showMsg(
+        'ok',
+        status === 'draft'
+          ? 'המטלה נשמרה כטיוטה (מוסתרת מסטודנטים)'
+          : 'המטלה פורסמה לסטודנטים'
+      );
       loadAllData();
     } catch (e: any) {
       showMsg('err', e.message);
@@ -168,7 +179,7 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
     }
   };
 
-    async function handleSaveMaterial(event: React.FormEvent<HTMLFormElement>) {
+  async function handleSaveMaterial(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!editingMaterial || materialActionBusy) return;
 
@@ -222,29 +233,13 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
 
   return (
     <div dir="rtl" className="max-w-5xl mx-auto p-6 space-y-6">
-      {/* Header & Role Switcher */}
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-4 rounded-xl shadow-sm border border-slate-200">
         <div>
           <h1 className="text-xl font-bold text-slate-900">תוכן קורס ומטלות — {courseId}</h1>
-          <p className="text-sm text-slate-500">משתמש פעיל: {auth.userId} ({role})</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setRole('LECTURER')}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition ${
-              role === 'LECTURER' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'
-            }`}
-          >
-            תצוגת מרצה
-          </button>
-          <button
-            onClick={() => setRole('STUDENT')}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition ${
-              role === 'STUDENT' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'
-            }`}
-          >
-            תצוגת סטודנט
-          </button>
+          <p className="text-sm text-slate-500">
+            משתמש פעיל: {currentUser?.name || effectiveUserId || 'לא מחובר'} ({normalizedRole})
+          </p>
         </div>
       </div>
 
@@ -261,10 +256,13 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
       )}
 
       {/* Lecturer Management Panel (Stories 19, 20, 22) */}
-      {role === 'LECTURER' && (
+      {normalizedRole === 'LECTURER' && (
         <div className="grid md:grid-cols-3 gap-4">
           {/* Story 19: Create Unit */}
-          <form onSubmit={handleCreateUnit} className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
+          <form
+            onSubmit={handleCreateUnit}
+            className="bg-white p-4 rounded-xl border border-slate-200 space-y-3"
+          >
             <h2 className="font-semibold text-slate-800">1. יחידת לימוד חדשה</h2>
             <input
               required
@@ -279,13 +277,19 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
               onChange={(e) => setUnitDesc(e.target.value)}
               className="w-full border rounded-lg px-3 py-2 text-sm"
             />
-            <button type="submit" className="w-full bg-indigo-600 text-white py-2 rounded-lg text-sm font-medium">
+            <button
+              type="submit"
+              className="w-full bg-indigo-600 text-white py-2 rounded-lg text-sm font-medium"
+            >
               הוסף יחידה
             </button>
           </form>
 
           {/* Story 20: Upload Material */}
-          <form onSubmit={handleUploadMaterial} className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
+          <form
+            onSubmit={handleUploadMaterial}
+            className="bg-white p-4 rounded-xl border border-slate-200 space-y-3"
+          >
             <h2 className="font-semibold text-slate-800">2. העלאת חומר לימוד</h2>
             <select
               value={matUnitId}
@@ -293,7 +297,9 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
               className="w-full border rounded-lg px-3 py-2 text-sm"
             >
               {units.map((u) => (
-                <option key={u.id} value={u.id}>{u.title}</option>
+                <option key={u.id} value={u.id}>
+                  {u.title}
+                </option>
               ))}
             </select>
             <input
@@ -308,7 +314,10 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
               onChange={(e) => setMatFile(e.target.files?.[0] || null)}
               className="w-full text-xs"
             />
-            <button type="submit" className="w-full bg-indigo-600 text-white py-2 rounded-lg text-sm font-medium">
+            <button
+              type="submit"
+              className="w-full bg-indigo-600 text-white py-2 rounded-lg text-sm font-medium"
+            >
               העלה (PDF / DOCX / PPTX)
             </button>
           </form>
@@ -360,19 +369,28 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
       {/* Units & Materials Display */}
       <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-4">
         <h2 className="text-lg font-bold text-slate-900">יחידות לימוד וחומרים</h2>
-        {units.length === 0 && <p className="text-sm text-slate-500">אין יחידות לימוד עדיין.</p>}
+        {units.length === 0 && (
+          <p className="text-sm text-slate-500">אין יחידות לימוד עדיין.</p>
+        )}
         {units.map((u) => (
           <div key={u.id} className="border border-slate-100 rounded-lg p-3 bg-slate-50">
             <div className="font-semibold text-slate-800">{u.title}</div>
-            {u.description && <p className="text-xs text-slate-500 mb-2">{u.description}</p>}
+            {u.description && (
+              <p className="text-xs text-slate-500 mb-2">{u.description}</p>
+            )}
             <ul className="space-y-1">
               {materials
                 .filter((m) => m.unit_id === u.id)
                 .map((m) => (
-                <li key={m.id} className="space-y-2 rounded border bg-white px-3 py-2 text-sm">
+                  <li
+                    key={m.id}
+                    className="space-y-2 rounded border bg-white px-3 py-2 text-sm"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <span>{m.title} ({m.file_type})</span>
+                        <span>
+                          {m.title} ({m.file_type})
+                        </span>
                         {m.description && (
                           <p className="text-xs text-slate-600">{m.description}</p>
                         )}
@@ -393,11 +411,13 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
                               type="button"
                               className="text-indigo-700"
                               disabled={materialActionBusy}
-                              onClick={() => setEditingMaterial({
-                                id: m.id,
-                                title: m.title,
-                                description: m.description ?? '',
-                              })}
+                              onClick={() =>
+                                setEditingMaterial({
+                                  id: m.id,
+                                  title: m.title,
+                                  description: m.description ?? '',
+                                })
+                              }
                             >
                               עריכה
                             </button>
@@ -414,51 +434,57 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
                       </div>
                     </div>
 
-                    {canManageMaterials && editingMaterial && editingMaterial.id === m.id && (
-                      <form onSubmit={handleSaveMaterial} className="space-y-2 border-t pt-2">
-                        <label className="block">
-                          שם החומר
-                          <input
-                            required
-                            className="block w-full rounded border p-2"
-                            value={editingMaterial.title}
-                            onChange={(event) => {
-                              const title = event.target.value;
-                              setEditingMaterial((current) => current ? { ...current, title } : current);
-                            }}
-                            disabled={materialActionBusy}
-                          />
-                        </label>
-                        <label className="block">
-                          תיאור
-                          <textarea
-                            className="block w-full rounded border p-2"
-                            value={editingMaterial.description}
-                            onChange={(event) => setEditingMaterial({
-                              ...editingMaterial,
-                              description: event.target.value,
-                            })}
-                            disabled={materialActionBusy}
-                          />
-                        </label>
-                        <div className="flex gap-3">
-                          <button
-                            type="submit"
-                            className="rounded bg-indigo-600 px-3 py-1 text-white"
-                            disabled={materialActionBusy || !editingMaterial.title.trim()}
-                          >
-                            שמירה
-                          </button>
-                          <button
-                            type="button"
-                            disabled={materialActionBusy}
-                            onClick={() => setEditingMaterial(null)}
-                          >
-                            ביטול
-                          </button>
-                        </div>
-                      </form>
-                    )}
+                    {canManageMaterials &&
+                      editingMaterial &&
+                      editingMaterial.id === m.id && (
+                        <form onSubmit={handleSaveMaterial} className="space-y-2 border-t pt-2">
+                          <label className="block">
+                            שם החומר
+                            <input
+                              required
+                              className="block w-full rounded border p-2"
+                              value={editingMaterial.title}
+                              onChange={(event) => {
+                                const title = event.target.value;
+                                setEditingMaterial((current) =>
+                                  current ? { ...current, title } : current
+                                );
+                              }}
+                              disabled={materialActionBusy}
+                            />
+                          </label>
+                          <label className="block">
+                            תיאור
+                            <textarea
+                              className="block w-full rounded border p-2"
+                              value={editingMaterial.description}
+                              onChange={(event) =>
+                                setEditingMaterial({
+                                  ...editingMaterial,
+                                  description: event.target.value,
+                                })
+                              }
+                              disabled={materialActionBusy}
+                            />
+                          </label>
+                          <div className="flex gap-3">
+                            <button
+                              type="submit"
+                              className="rounded bg-indigo-600 px-3 py-1 text-white"
+                              disabled={materialActionBusy || !editingMaterial.title.trim()}
+                            >
+                              שמירה
+                            </button>
+                            <button
+                              type="button"
+                              disabled={materialActionBusy}
+                              onClick={() => setEditingMaterial(null)}
+                            >
+                              ביטול
+                            </button>
+                          </div>
+                        </form>
+                      )}
                   </li>
                 ))}
             </ul>
@@ -469,9 +495,13 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
       {/* Assignments & Submissions Display (Stories 25 & 26) */}
       <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-4">
         <h2 className="text-lg font-bold text-slate-900">
-          {role === 'LECTURER' ? 'כל המטלות בקורס (כולל טיוטות)' : 'מטלות פתוחות להגשה'}
+          {normalizedRole === 'LECTURER'
+            ? 'כל המטלות בקורס (כולל טיוטות)'
+            : 'מטלות פתוחות להגשה'}
         </h2>
-        {assignments.length === 0 && <p className="text-sm text-slate-500">אין מטלות להצגה.</p>}
+        {assignments.length === 0 && (
+          <p className="text-sm text-slate-500">אין מטלות להצגה.</p>
+        )}
         <div className="space-y-3">
           {assignments.map((a) => {
             const isExpired = new Date(a.due_date) < new Date();
@@ -488,19 +518,25 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
                       </span>
                     )}
                   </div>
-                  <span className={`text-xs ${isExpired ? 'text-rose-600 font-semibold' : 'text-slate-500'}`}>
+                  <span
+                    className={`text-xs ${
+                      isExpired ? 'text-rose-600 font-semibold' : 'text-slate-500'
+                    }`}
+                  >
                     דד-ליין: {new Date(a.due_date).toLocaleString('he-IL')}
                   </span>
                 </div>
 
-                {a.instructions && <p className="text-sm text-slate-600">{a.instructions}</p>}
+                {a.instructions && (
+                  <p className="text-sm text-slate-600">{a.instructions}</p>
+                )}
 
-                {role === 'LECTURER' && a.status === 'published' && (
+                {normalizedRole === 'LECTURER' && a.status === 'published' && (
                   <AssignmentGrading assignmentId={a.id} />
                 )}
 
                 {/* Lecturer Publish Action */}
-                {role === 'LECTURER' && a.status === 'draft' && (
+                {normalizedRole === 'LECTURER' && a.status === 'draft' && (
                   <div>
                     <button
                       onClick={() => handlePublish(a.id)}
@@ -512,11 +548,13 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-
                 )}
 
                 {/* Student Submission Action (Story 26) */}
-                {role === 'STUDENT' && (
+                {normalizedRole === 'STUDENT' && (
                   <div className="mt-2 pt-2 border-t flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs text-slate-600">
                       {existingSub
-                        ? `✅ הוגש קובץ: ${existingSub.file_name} (${new Date(existingSub.updated_at).toLocaleString('he-IL')})`
+                        ? `✅ הוגש קובץ: ${existingSub.file_name} (${new Date(
+                            existingSub.updated_at
+                          ).toLocaleString('he-IL')})`
                         : 'טרם הוגש פתרון'}
                     </div>
 

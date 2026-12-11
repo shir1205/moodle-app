@@ -1,17 +1,18 @@
 """CampuScope Courses & Assignments (Team 2)"""
+import logging
 import os
-import uuid
-import time
 import sys
-from pathlib import Path
+import time
+import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Header, Depends
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from supabase import create_client, Client
-from dotenv import load_dotenv
+from supabase import Client, create_client
 
 load_dotenv()
 
@@ -20,10 +21,13 @@ if str(_CORE_DIR) not in sys.path:
     sys.path.insert(0, str(_CORE_DIR))
 
 from auth_middleware import get_current_user as get_authenticated_user  # noqa: E402
-from rbac import require_roles  # noqa: E402
 from notification_trigger import trigger_assignment_published_notifications  # noqa: E402
+from rbac import require_roles  # noqa: E402
+
+logger = logging.getLogger("backend-courses")
 
 ALLOWED_MATERIAL_EXTENSIONS = {"PDF", "DOCX", "PPTX"}
+ALLOWED_SUBMISSION_EXTENSIONS = {"PDF", "ZIP", "PY", "JAVA", "CS", "TXT"}
 MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024  # 20 MB
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
@@ -32,6 +36,7 @@ SUPABASE_KEY = os.getenv("SUPABASE_KEY", "")
 supabase: Optional[Client] = None
 if SUPABASE_URL and SUPABASE_KEY:
     supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+
 service_role_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
 submissions_db = (
     create_client(SUPABASE_URL, service_role_key)
@@ -50,34 +55,329 @@ app.add_middleware(
 )
 
 
+def ensure_db():
+    if not supabase:
+        raise HTTPException(
+            status_code=500,
+            detail="Supabase credentials are not configured in .env",
+        )
+
+
+def _get_courses_db() -> Client:
+    ensure_db()
+    return submissions_db or supabase
+
+
+def _user_id(user: dict) -> str:
+    uid = user.get("user_id") or user.get("id") or user.get("sub") or ""
+    if not uid:
+        raise HTTPException(status_code=401, detail="מזהה משתמש חסר בטוקן.")
+    return str(uid)
+
+
+def _user_role(user: dict) -> str:
+    return str(user.get("role") or "").strip().lower()
+
+
+def _normalize_course_codes(raw_codes) -> list[str]:
+    if not raw_codes:
+        return []
+    if isinstance(raw_codes, list):
+        return [str(c).strip().upper() for c in raw_codes if str(c).strip()]
+    if isinstance(raw_codes, str):
+        return [
+            part.strip().upper()
+            for part in raw_codes.replace(";", ",").split(",")
+            if part.strip()
+        ]
+    return []
+
+
+def _ensure_course_exists(db: Client, course_id: str) -> dict:
+    res = db.table("courses").select("*").eq("id", course_id).limit(1).execute()
+    if not res.data:
+        raise HTTPException(status_code=404, detail="הקורס לא נמצא.")
+    return res.data[0]
+
+
+def _is_course_lecturer(db: Client, course: dict, uid: str) -> bool:
+    if str(course.get("lecturer_id") or "") == uid:
+        return True
+    try:
+        mem = (
+            db.table("course_lecturers")
+            .select("lecturer_id")
+            .eq("course_id", course["id"])
+            .eq("lecturer_id", uid)
+            .limit(1)
+            .execute()
+        )
+        return bool(mem.data)
+    except Exception:
+        return False
+
+
+def _auto_enroll_from_approved_users(db: Client, user: dict) -> None:
+    """
+    כאשר למשתמש אין שורות ב-enrollments:
+    שולף את השורה שלו מ-approved_users לפי email (אותיות קטנות),
+    רושם אותו ל-enrollments לפי course_codes (מדלג ורושם בלוג על קוד שלא קיים),
+    ואם תפקידו מרצה ברשימה — משייך אותו כמרצה של הקורס.
+    """
+    uid = _user_id(user)
+    email = str(user.get("email") or "").strip().lower()
+    if not email:
+        return
+
+    existing_enr = (
+        db.table("enrollments").select("course_id").eq("user_id", uid).limit(1).execute()
+    )
+    if existing_enr.data:
+        return
+
+    try:
+        approved_res = (
+            db.table("approved_users")
+            .select("email, role, course_codes")
+            .eq("email", email)
+            .limit(1)
+            .execute()
+        )
+    except Exception as exc:
+        logger.warning("Could not query approved_users for %s: %s", email, exc)
+        return
+
+    if not approved_res.data:
+        return
+
+    approved_row = approved_res.data[0]
+    approved_role = (
+        str(approved_row.get("role") or _user_role(user) or "student").strip().lower()
+    )
+    codes = list(dict.fromkeys(_normalize_course_codes(approved_row.get("course_codes"))))
+    if not codes:
+        return
+
+    courses_res = db.table("courses").select("id, code, lecturer_id").in_("code", codes).execute()
+    found_by_code = {str(c["code"]).strip().upper(): c for c in (courses_res.data or [])}
+
+    for code in codes:
+        if code not in found_by_code:
+            logger.info("Skipping unknown course_code '%s' for user '%s'", code, email)
+
+    for course in found_by_code.values():
+        enr_role = "lecturer" if approved_role in {"lecturer", "ta"} else "student"
+        db.table("enrollments").upsert(
+            {
+                "course_id": course["id"],
+                "user_id": uid,
+                "role": enr_role,
+            },
+            on_conflict="course_id,user_id",
+        ).execute()
+
+        if enr_role == "lecturer":
+            db.table("courses").update({"lecturer_id": uid}).eq("id", course["id"]).execute()
+
+
+def _verify_course_access(db: Client, course_id: str, user: dict) -> None:
+    """סטודנט רואה חומרים ומטלות רק של קורסים שהוא רשום אליהם (אחרת 403)."""
+    role = _user_role(user)
+    if role == "admin":
+        return
+
+    uid = _user_id(user)
+    course = _ensure_course_exists(db, course_id)
+
+    if role in {"lecturer", "ta"}:
+        if _is_course_lecturer(db, course, uid):
+            return
+        raise HTTPException(status_code=403, detail="אין לך הרשאה לקורס זה.")
+
+    _auto_enroll_from_approved_users(db, user)
+    enr = (
+        db.table("enrollments")
+        .select("course_id, role")
+        .eq("course_id", course_id)
+        .eq("user_id", uid)
+        .eq("role", "student")
+        .limit(1)
+        .execute()
+    )
+    if not enr.data:
+        raise HTTPException(status_code=403, detail="אינך רשום לקורס זה.")
+
+
 @app.get("/health")
 def health():
     """Health check - verified by tests/test_integration.py"""
     return {"service": "backend-courses", "status": "ok"}
 
 
-class Course(BaseModel):
-    name: str
-    lecturer: str
+# =====================================================================
+# Stories 7.4 & 7.5: Real Courses, Auto-Enrollment & Course Access (JWT)
+# =====================================================================
+class CourseCreate(BaseModel):
+    institution_id: str = Field(..., min_length=1)
+    code: str = Field(..., min_length=1)
+    title: str = Field(..., min_length=2)
+    lecturer_id: Optional[str] = None
+    semester: str = Field(..., min_length=1)
+    description: Optional[str] = ""
+    department: Optional[str] = ""
 
 
-courses = [
-    {"id": 1, "name": "מבוא למדעי המחשב", "lecturer": 'ד"ר כהן'}
-]
+class EnrollmentCreate(BaseModel):
+    user_id: str = Field(..., min_length=1)
+    role: str = Field(default="student")
 
 
-@app.get("/courses")
-def list_courses():
-    return courses
+@app.get("/api/courses")
+def list_courses(user: dict = Depends(get_authenticated_user)):
+    db = _get_courses_db()
+    uid = _user_id(user)
+    role = _user_role(user)
+
+    try:
+        if role == "admin":
+            res = db.table("courses").select("*").order("created_at", desc=False).execute()
+            return res.data or []
+
+        _auto_enroll_from_approved_users(db, user)
+
+        if role in {"lecturer", "ta"}:
+            res = db.table("courses").select("*").eq("lecturer_id", uid).execute()
+            return res.data or []
+
+        enr_res = (
+            db.table("enrollments")
+            .select("course_id")
+            .eq("user_id", uid)
+            .eq("role", "student")
+            .execute()
+        )
+        course_ids = [r["course_id"] for r in (enr_res.data or []) if r.get("course_id")]
+        if not course_ids:
+            return []
+
+        courses_res = db.table("courses").select("*").in_("id", course_ids).execute()
+        return courses_res.data or []
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="לא ניתן לטעון את רשימת הקורסים כרגע.",
+        ) from exc
 
 
-@app.post("/courses")
-def create_course(course: Course):
-    new_course = {"id": len(courses) + 1, **course.model_dump()}
-    courses.append(new_course)
-    return new_course
+@app.post("/api/courses", status_code=201)
+def create_course(body: CourseCreate, user: dict = Depends(get_authenticated_user)):
+    db = _get_courses_db()
+    role = _user_role(user)
+    if role not in {"lecturer", "admin"}:
+        raise HTTPException(
+            status_code=403,
+            detail="רק מרצה או מנהל מערכת יכולים ליצור קורס.",
+        )
+
+    uid = _user_id(user)
+    lecturer_id = body.lecturer_id or uid
+    payload = body.model_dump()
+    payload["id"] = f"course-{uuid.uuid4().hex[:8]}"
+    payload["code"] = body.code.strip().upper()
+    payload["title"] = body.title.strip()
+    payload["lecturer_id"] = lecturer_id
+
+    try:
+        res = db.table("courses").insert(payload).execute()
+        created = res.data[0] if res.data else payload
+        db.table("enrollments").upsert(
+            {"course_id": created["id"], "user_id": lecturer_id, "role": "lecturer"},
+            on_conflict="course_id,user_id",
+        ).execute()
+        return created
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="שמירת הקורס נכשלה.") from exc
 
 
+@app.post("/api/courses/{course_id}/enrollments", status_code=201)
+def add_course_student(
+    course_id: str,
+    body: EnrollmentCreate,
+    user: dict = Depends(get_authenticated_user),
+):
+    db = _get_courses_db()
+    course = _ensure_course_exists(db, course_id)
+    uid = _user_id(user)
+    role = _user_role(user)
+
+    if role != "admin" and not _is_course_lecturer(db, course, uid):
+        raise HTTPException(
+            status_code=403,
+            detail="רק מרצה המשויך לקורס יכול להוסיף סטודנט.",
+        )
+
+    if body.role.strip().lower() != "student":
+        raise HTTPException(
+            status_code=400,
+            detail="ניתן להוסיף לקורס משתמש בתפקיד student.",
+        )
+
+    record = {
+        "course_id": course_id,
+        "user_id": body.user_id.strip(),
+        "role": "student",
+    }
+    try:
+        res = db.table("enrollments").upsert(record, on_conflict="course_id,user_id").execute()
+        return res.data[0] if res.data else record
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="הוספת הסטודנט לקורס נכשלה.",
+        ) from exc
+
+
+@app.delete("/api/courses/{course_id}/enrollments/{student_user_id}", status_code=204)
+def remove_course_student(
+    course_id: str,
+    student_user_id: str,
+    user: dict = Depends(get_authenticated_user),
+):
+    db = _get_courses_db()
+    course = _ensure_course_exists(db, course_id)
+    uid = _user_id(user)
+    role = _user_role(user)
+
+    if role != "admin" and not _is_course_lecturer(db, course, uid):
+        raise HTTPException(
+            status_code=403,
+            detail="רק מרצה המשויך לקורס יכול להסיר סטודנט.",
+        )
+
+    try:
+        (
+            db.table("enrollments")
+            .delete()
+            .eq("course_id", course_id)
+            .eq("user_id", student_user_id)
+            .eq("role", "student")
+            .execute()
+        )
+        return None
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="הסרת הסטודנט מהקורס נכשלה.",
+        ) from exc
+
+
+# ==========================================
+# Story 19: Learning Units API (Tasks 107)
+# ==========================================
 class LearningUnitCreate(BaseModel):
     course_id: str
     title: str = Field(..., min_length=1)
@@ -92,19 +392,14 @@ def get_current_user(
     return {"user_id": x_user_id, "role": x_user_role.upper()}
 
 
-def ensure_db():
-    if not supabase:
-        raise HTTPException(status_code=500, detail="Supabase credentials are not configured in .env")
-
-
-# ==========================================
-# Story 19: Learning Units API (Tasks 107)
-# ==========================================
 @app.post("/api/units", status_code=201)
 def create_learning_unit(unit: LearningUnitCreate, user: dict = Depends(get_current_user)):
     ensure_db()
     if user["role"] not in {"LECTURER", "ADMIN"}:
-        raise HTTPException(status_code=403, detail="Only lecturers can create learning units.")
+        raise HTTPException(
+            status_code=403,
+            detail="Only lecturers can create learning units.",
+        )
 
     payload = unit.model_dump()
     payload["id"] = f"unit-{uuid.uuid4().hex[:8]}"
@@ -128,8 +423,6 @@ def get_course_units(course_id: str):
 # ========================================================
 # Story 20: Course Materials Upload & Fetch (Tasks 109, 110)
 # ========================================================
-MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024  # 20MB
-
 @app.post("/api/courses/{course_id}/materials", status_code=201)
 async def upload_course_material(
     course_id: str,
@@ -141,26 +434,34 @@ async def upload_course_material(
     x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
     file: UploadFile = File(...),
 ):
-    # 1. בדיקת הרשאת מרצה (תומך גם ב-Header, גם בשדה Form וגם במזהה המשתמש)
     effective_role = (x_user_role or role or "").strip().upper()
     is_lecturer_id = uploaded_by.lower().startswith("lecturer")
     if effective_role and effective_role != "LECTURER":
-        raise HTTPException(status_code=403, detail="רק מרצה רשאי להעלות חומרי לימוד")
+        raise HTTPException(
+            status_code=403,
+            detail="רק מרצה רשאי להעלות חומרי לימוד",
+        )
     if not effective_role and not is_lecturer_id:
-        raise HTTPException(status_code=403, detail="רק מרצה רשאי להעלות חומרי לימוד")
+        raise HTTPException(
+            status_code=403,
+            detail="רק מרצה רשאי להעלות חומרי לימוד",
+        )
 
-    # 2. בדיקת סיומת קובץ
     allowed_exts = {".pdf", ".docx", ".pptx"}
     file_ext = os.path.splitext(file.filename or "")[1].lower()
     if file_ext not in allowed_exts:
-        raise HTTPException(status_code=400, detail="פורמט קובץ לא נתמך (מותר PDF/DOCX/PPTX)")
+        raise HTTPException(
+            status_code=400,
+            detail="פורמט קובץ לא נתמך (מותר PDF/DOCX/PPTX)",
+        )
 
-    # 3. קריאת הקובץ ובדיקת הגבלת גודל של 20MB
     file_bytes = await file.read()
     if len(file_bytes) > MAX_FILE_SIZE_BYTES:
-        raise HTTPException(status_code=413, detail="גודל הקובץ חורג מהמותר (מקסימום 20MB)")
+        raise HTTPException(
+            status_code=413,
+            detail="גודל הקובץ חורג מהמותר (מקסימום 20MB)",
+        )
 
-    # 4. יצירת שם קובץ בטוח באנגלית עבור Supabase Storage
     safe_filename = f"{int(time.time())}_{uuid.uuid4().hex[:8]}{file_ext}"
     storage_path = f"{course_id}/{unit_id}/{safe_filename}"
 
@@ -172,7 +473,6 @@ async def upload_course_material(
 
     public_url = supabase.storage.from_("materials").get_public_url(storage_path)
 
-    # 5. שמירת הרשומה בטבלת course_materials
     record = {
         "id": f"mat-{uuid.uuid4().hex[:8]}",
         "course_id": course_id,
@@ -189,8 +489,9 @@ async def upload_course_material(
 
 
 @app.get("/api/courses/{course_id}/materials")
-def get_course_materials(course_id: str):
+def get_course_materials(course_id: str, user: dict = Depends(get_authenticated_user)):
     ensure_db()
+    _verify_course_access(_get_courses_db(), course_id, user)
     res = (
         supabase.table("course_materials")
         .select("*")
@@ -199,6 +500,7 @@ def get_course_materials(course_id: str):
         .execute()
     )
     return res.data
+
 
 class CourseMaterialUpdate(BaseModel):
     title: str = Field(min_length=1)
@@ -256,6 +558,7 @@ def update_course_material(
 
     return result.data[0]
 
+
 @app.delete("/api/courses/{course_id}/materials/{material_id}", status_code=204)
 def delete_course_material(
     course_id: str,
@@ -272,7 +575,8 @@ def delete_course_material(
     if not result.data:
         raise HTTPException(status_code=404, detail="חומר הלימוד לא נמצא בקורס.")
 
-    # =====================================================================
+
+# =====================================================================
 # Stories 22 & 25: Draft Assignments & Active Fetch (Tasks 113, 115)
 # =====================================================================
 class AssignmentCreate(BaseModel):
@@ -293,17 +597,30 @@ def create_assignment(
 ):
     ensure_db()
     if user["role"] not in {"LECTURER", "ADMIN"}:
-        raise HTTPException(status_code=403, detail="Only lecturers can create assignments.")
+        raise HTTPException(
+            status_code=403,
+            detail="Only lecturers can create assignments.",
+        )
 
     normalized_status = assignment.status.lower()
     if normalized_status not in {"draft", "published"}:
-        raise HTTPException(status_code=400, detail="סטטוס לא תקין. יש לבחור draft או published.")
+        raise HTTPException(
+            status_code=400,
+            detail="סטטוס לא תקין. יש לבחור draft או published.",
+        )
 
     now_utc = datetime.now(timezone.utc)
-    due_utc = assignment.due_date if assignment.due_date.tzinfo else assignment.due_date.replace(tzinfo=timezone.utc)
+    due_utc = (
+        assignment.due_date
+        if assignment.due_date.tzinfo
+        else assignment.due_date.replace(tzinfo=timezone.utc)
+    )
 
     if normalized_status == "published" and due_utc <= now_utc:
-        raise HTTPException(status_code=400, detail="לא ניתן לפרסם מטלה שתאריך ההגשה שלה כבר עבר.")
+        raise HTTPException(
+            status_code=400,
+            detail="לא ניתן לפרסם מטלה שתאריך ההגשה שלה כבר עבר.",
+        )
 
     payload = assignment.model_dump()
     payload["id"] = f"assign-{uuid.uuid4().hex[:8]}"
@@ -336,7 +653,10 @@ def publish_draft_assignment(
 ):
     ensure_db()
     if user["role"] not in {"LECTURER", "ADMIN"}:
-        raise HTTPException(status_code=403, detail="Only lecturers can publish assignments.")
+        raise HTTPException(
+            status_code=403,
+            detail="Only lecturers can publish assignments.",
+        )
 
     existing = supabase.table("assignments").select("*").eq("id", assignment_id).execute()
     if not existing.data:
@@ -344,7 +664,10 @@ def publish_draft_assignment(
 
     due_utc = datetime.fromisoformat(existing.data[0]["due_date"].replace("Z", "+00:00"))
     if due_utc <= datetime.now(timezone.utc):
-        raise HTTPException(status_code=400, detail="לא ניתן לפרסם מטלה שתאריך היעד שלה בעבר.")
+        raise HTTPException(
+            status_code=400,
+            detail="לא ניתן לפרסם מטלה שתאריך היעד שלה בעבר.",
+        )
 
     res = (
         supabase.table("assignments")
@@ -364,23 +687,21 @@ def publish_draft_assignment(
 
 
 @app.get("/api/courses/{course_id}/assignments")
-def get_course_assignments(course_id: str, user: dict = Depends(get_current_user)):
+def get_course_assignments(course_id: str, user: dict = Depends(get_authenticated_user)):
     ensure_db()
+    _verify_course_access(_get_courses_db(), course_id, user)
     query = supabase.table("assignments").select("*").eq("course_id", course_id)
 
-    # Students only see published assignments (drafts are hidden)
-    if user["role"] == "STUDENT":
+    if _user_role(user) == "student":
         query = query.eq("status", "published")
 
     res = query.order("due_date", desc=False).execute()
     return res.data
 
-    # =====================================================================
+
+# =====================================================================
 # Story 26: Submit & Replace Solution Before Deadline (Task 118)
 # =====================================================================
-ALLOWED_SUBMISSION_EXTENSIONS = {"PDF", "ZIP", "PY", "JAVA", "CS", "TXT"}
-
-
 @app.post("/api/assignments/{assignment_id}/submit", status_code=201)
 async def submit_or_replace_solution(
     assignment_id: str,
@@ -389,14 +710,22 @@ async def submit_or_replace_solution(
 ):
     ensure_db()
     deadline_check_started = time.perf_counter()
-    assign_res = supabase.table("assignments").select("status, due_date").eq("id", assignment_id).execute()
+    assign_res = (
+        supabase.table("assignments")
+        .select("status, due_date")
+        .eq("id", assignment_id)
+        .execute()
+    )
     print(f"[deadline-query] {(time.perf_counter() - deadline_check_started) * 1000:.1f} ms", flush=True)
     if not assign_res.data:
         raise HTTPException(status_code=404, detail="המטלה לא נמצאה.")
 
     assignment = assign_res.data[0]
     if assignment["status"].lower() != "published":
-        raise HTTPException(status_code=400, detail="לא ניתן להגיש פתרון למטלה שנמצאת במצב טיוטה.")
+        raise HTTPException(
+            status_code=400,
+            detail="לא ניתן להגיש פתרון למטלה שנמצאת במצב טיוטה.",
+        )
 
     now_utc = datetime.now(timezone.utc)
     due_utc = datetime.fromisoformat(assignment["due_date"].replace("Z", "+00:00"))
@@ -405,12 +734,18 @@ async def submit_or_replace_solution(
     elapsed_ms = (time.perf_counter() - deadline_check_started) * 1000
     print(f"[deadline-check] {elapsed_ms:.1f} ms", flush=True)
     if deadline_passed:
-        raise HTTPException(status_code=403, detail="מועד ההגשה חלף. אזור ההעלאה ננעל.")
+        raise HTTPException(
+            status_code=403,
+            detail="מועד ההגשה חלף. אזור ההעלאה ננעל.",
+        )
 
     safe_name = file.filename or "submission.bin"
     ext = safe_name.split(".")[-1].upper() if "." in safe_name else ""
     if ext not in ALLOWED_SUBMISSION_EXTENSIONS:
-        raise HTTPException(status_code=400, detail=f"סוג קובץ לא מורשה להגשה: {ext}")
+        raise HTTPException(
+            status_code=400,
+            detail=f"סוג קובץ לא מורשה להגשה: {ext}",
+        )
 
     if submissions_db is None:
         raise HTTPException(
@@ -438,6 +773,7 @@ async def submit_or_replace_solution(
         },
     ).execute()
     return res.data[0]
+
 
 def require_grading_access(
     submission_id: str,
@@ -481,6 +817,7 @@ def require_grading_access(
 
     return assignment_info
 
+
 class GradeDraft(BaseModel):
     grade: float = Field(ge=0, allow_inf_nan=False)
     feedback: str = ""
@@ -493,7 +830,10 @@ def save_grade_draft(
     assignment_info: dict = Depends(require_grading_access),
 ):
     if body.grade > assignment_info["max_grade"]:
-        raise HTTPException(status_code=400, detail="הציון חורג מהציון המרבי במטלה.")
+        raise HTTPException(
+            status_code=400,
+            detail="הציון חורג מהציון המרבי במטלה.",
+        )
 
     values = {"grade": body.grade, "feedback": body.feedback}
     grades = submissions_db.table("submission_grades")
@@ -513,9 +853,14 @@ def save_grade_draft(
         .execute()
     )
     if not updated.data:
-        raise HTTPException(status_code=409, detail="לא ניתן לערוך ציון שכבר פורסם.")
+        raise HTTPException(
+            status_code=409,
+            detail="לא ניתן לערוך ציון שכבר פורסם.",
+        )
 
     return updated.data[0]
+
+
 @app.post("/api/submissions/{submission_id}/grade/publish")
 def publish_submission_grade(
     submission_id: str,
@@ -536,6 +881,8 @@ def publish_submission_grade(
         )
 
     return result.data[0]
+
+
 @app.get("/api/assignments/{assignment_id}/grading-submissions")
 def get_grading_submissions(
     assignment_id: str,
@@ -575,6 +922,8 @@ def get_grading_submissions(
         .execute()
     )
     return {"assignment": assignment_info, "submissions": submissions.data}
+
+
 @app.get("/api/me/submissions")
 def get_my_submissions(user: dict = Depends(get_authenticated_user)):
     if submissions_db is None:
@@ -591,6 +940,7 @@ def get_my_submissions(user: dict = Depends(get_authenticated_user)):
         .execute()
     )
     return result.data
+
 
 @app.get("/api/assignments/{assignment_id}/my-grade")
 def get_my_assignment_grade(
