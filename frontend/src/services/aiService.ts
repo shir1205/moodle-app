@@ -194,87 +194,51 @@ export class AiService {
     }
   }
 
-  /**
-   * 3. Practice Generator with diagnostic feedback
+    /**
+   * 3. Practice Generator (Story 48 + 7.9): real questions from backend-ai.
+   * Throws a user-friendly Hebrew error when the AI is unavailable, instead of
+   * silently showing fixed questions.
    */
   static async generatePracticeQuiz(
     topic: string,
     difficulty: 'easy' | 'medium' | 'hard',
-    questionCount = AI_CONFIG.DEFAULT_PRACTICE_QUESTIONS_COUNT
+    questionCount = AI_CONFIG.DEFAULT_PRACTICE_QUESTIONS_COUNT,
+    studiedUpTo?: string
   ): Promise<{ quiz: PracticeQuiz; isFallback: boolean; warning?: string }> {
-    try {
-      const prompt = `צור שאלון תרגול אמריקאי בנושא "${topic}" ברמת קושי "${difficulty}" עם ${questionCount} שאלות.
-החזר לכל שאלה 4 אפשרויות, אינדקס התשובה הנכונה, והסבר מפורט.`;
-      await this.callApi('/api/ai/generate', { prompt });
-    } catch {
-      // Graceful fallback with rich Hebrew questions
-    }
-
-    // Seeded high quality interactive practice questions
-    const sampleQuestions = [
-      {
-        id: 'q1',
-        topic: 'סיבוכיות זמן',
-        question: 'מהי סיבוכיות זמן הריצה במקרה הגרוע ביותר של מציאת איבר בעץ חיפוש בינארי (BST) לא מאוזן בעל n צמתים?',
-        options: ['O(1)', 'O(log n)', 'O(n)', 'O(n log n)'],
-        correctOptionIndex: 2,
-        explanation: 'כאשר העץ אינו מאוזן כלל, הוא עלול להידרדר לרשימה מקושרת (שרשרת חד-כיוונית), ובמקרה כזה חיפוש איבר דורש מעבר על כל n הצמתים, כלומר זמן O(n).',
-      },
-      {
-        id: 'q2',
-        topic: 'רקורסיה ותנאי עצירה',
-        question: 'מה תהיה תוצאת הקריאה לפונקציה רקורסיבית שבה תנאי העצירה לעולם אינו מתקיים?',
-        options: [
-          'הפונקציה תחזיר null באופן אוטומטי',
-          'שגיאת גלישת מחסנית (Stack Overflow)',
-          'תוכנית הרצה תמשיך ברקע ללא הגבלה וללא שגיאה',
-          'הזיכרון יתנקה מעצמו לאחר 30 שניות',
-        ],
-        correctOptionIndex: 1,
-        explanation: 'כל קריאה לפונקציה מקצה מסגרת חדשה במחסנית הקריאות (Call Stack). ללא תנאי עצירה, המחסנית תתמלא עד שתחרוג מהזיכרון המוקצה לה, מה שיוביל לקריסת התוכנית בשגיאת Stack Overflow.',
-      },
-      {
-        id: 'q3',
-        topic: 'מבני נתונים - מחסנית ותור',
-        question: 'איזה מבנה נתונים פועל לפי העיקרון LIFO (Last-In-First-Out)?',
-        options: ['תור (Queue)', 'רשימה מקושרת דו-כיוונית', 'ערימת מינימום (Min Heap)', 'מחסנית (Stack)'],
-        correctOptionIndex: 3,
-        explanation: 'מחסנית (Stack) היא מבנה LIFO שבו האיבר האחרון שנכנס (Push) הוא הראשון שנשלף החוצה (Pop), בדיוק כמו ערימת צלחות.',
-      },
-      {
-        id: 'q4',
-        topic: 'תכנות דינמי',
-        question: 'מהו ההבדל העיקרי בין גישת "הפרד ומשול" לבין "תכנות דינמי"?',
-        options: [
-          'בתכנות דינמי תת-הבעיות חופפות ונשמרות בזיכרון, בעוד שבהפרד ומשול תת-הבעיות זרות ואינן תלויות זו בזו',
-          'תכנות דינמי עובד רק על מספרים שליליים',
-          'הפרד ומשול תמיד דורש זמן ריצה קבוע O(1)',
-          'אין כל הבדל, אלו שמות נרדפים לאותה השיטה',
-        ],
-        correctOptionIndex: 0,
-        explanation: 'תכנות דינמי מיועד לבעיות עם תת-בעיות חופפות (Overlapping Subproblems), כך שתוצאת תת-בעיה מחושבת פעם אחת בלבד ונשמרת בטבלה (Memoization/Tabulation).',
-      },
-      {
-        id: 'q5',
-        topic: 'בסיסי נתונים ו-SQL',
-        question: 'איזו פקודת SQL משמשת לסינון תוצאות לאחר ביצוע פקודת קיבוץ (GROUP BY)?',
-        options: ['WHERE', 'HAVING', 'ORDER BY', 'FILTER BY'],
-        correctOptionIndex: 1,
-        explanation: 'הפסוקית WHERE מסננת שורות לפני ביצוע הקיבוץ, בעוד שהפסוקית HAVING מיועדת לסינון תוצאות של פונקציות אגרגציה לאחר הקיבוץ.',
-      },
-    ];
+    const difficultyHe = { easy: 'קל', medium: 'בינוני', hard: 'קשה' }[difficulty];
+    const res = await this.callAiBackend('/api/ai/generate-questions', {
+      topic,
+      difficulty: difficultyHe,
+      count: Math.min(questionCount, 10),
+      studied_up_to: studiedUpTo?.trim() || undefined,
+    });
 
     return {
       quiz: {
         topic,
         difficulty,
-        questions: sampleQuestions.slice(0, questionCount),
+        questions: (res.questions || []).map(
+          (q: {
+            id: string;
+            topic: string;
+            question: string;
+            options: string[];
+            correct_answer: string;
+            explanation: string;
+          }) => ({
+            id: q.id,
+            topic: q.topic,
+            question: q.question,
+            options: q.options,
+            correctOptionIndex: Math.max(0, q.options.indexOf(q.correct_answer)),
+            explanation: q.explanation,
+          })
+        ),
       },
-      isFallback: true,
-      warning: undefined,
+      isFallback: false,
     };
   }
-
+  
   /**
    * 4. Assignment Feedback with Mandatory Disclaimer
    */

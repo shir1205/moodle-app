@@ -212,6 +212,8 @@ export const AiAssistantPage: React.FC = () => {
   const [practiceCount, setPracticeCount] = useState(AI_CONFIG.DEFAULT_PRACTICE_QUESTIONS_COUNT);
   const [practiceQuiz, setPracticeQuiz] = useState<PracticeQuiz | null>(null);
   const [practiceLoading, setPracticeLoading] = useState(false);
+  const [practiceStudiedUpTo, setPracticeStudiedUpTo] = useState('');
+  const [practiceNotice, setPracticeNotice] = useState('');
   const [userAnswers, setUserAnswers] = useState<Record<string, number>>({});
   const [revealedSolutions, setRevealedSolutions] = useState(false);
 
@@ -317,9 +319,11 @@ export const AiAssistantPage: React.FC = () => {
   };
 
   // Handle Practice Quiz Generation
-  const handleGeneratePractice = async (e: React.FormEvent) => {
+   const handleGeneratePractice = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (practiceLoading) return;
     setPracticeLoading(true);
+    setPracticeNotice('');
     setUserAnswers({});
     setRevealedSolutions(false);
 
@@ -327,11 +331,13 @@ export const AiAssistantPage: React.FC = () => {
       const res = await AiService.generatePracticeQuiz(
         practiceTopic || (selectedCourse ? selectedCourse.title : 'מדעי המחשב'),
         practiceDifficulty,
-        practiceCount
+        practiceCount,
+        practiceStudiedUpTo
       );
       setPracticeQuiz(res.quiz);
-    } catch {
-      // safe fallback
+    } catch (error) {
+      setPracticeQuiz(null);
+      setPracticeNotice((error as Error)?.message || AI_CONFIG.BUSY_FALLBACK_MESSAGE);
     } finally {
       setPracticeLoading(false);
     }
@@ -751,6 +757,19 @@ export const AiAssistantPage: React.FC = () => {
                   <option value="hard">קשה (אתגר)</option>
                 </select>
               </div>
+              <div className="sm:col-span-4">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  עד איפה למדתי (יחידה / שבוע / נושא, לא חובה)
+                </label>
+                <input
+                  type="text"
+                  value={practiceStudiedUpTo}
+                  onChange={(e) => setPracticeStudiedUpTo(e.target.value)}
+                  placeholder="למשל: עד יחידה 4 - עצי חיפוש בינאריים"
+                  maxLength={200}
+                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                />
+              </div>
 
               <div>
                 <button
@@ -764,6 +783,22 @@ export const AiAssistantPage: React.FC = () => {
               </div>
             </form>
           </div>
+
+          {practiceNotice && (
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4" />
+              <span>{practiceNotice}</span>
+              <button
+                type="button"
+                onClick={handleGeneratePractice}
+                disabled={practiceLoading}
+                className="ms-2 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold flex items-center gap-1 disabled:opacity-50"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>נסה שוב</span>
+              </button>
+            </div>
+          )}
 
           {/* Practice Questions List */}
           {practiceQuiz && (
