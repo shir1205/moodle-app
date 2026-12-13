@@ -242,3 +242,54 @@ export async function deleteCourseMaterial(
 
   if (!response.ok) await handleResponse(response);
 }
+
+export interface RealCourse {
+  id: string;
+  institution_id: string;
+  code: string;
+  title: string;
+  lecturer_id: string;
+  semester: string;
+  description?: string;
+  department?: string;
+}
+
+export async function fetchMyCourses(signal?: AbortSignal): Promise<RealCourse[]> {
+  const res = await authFetch(`${API_BASE}/api/courses`, { signal });
+  return handleResponse<RealCourse[]>(res);
+}
+
+export async function createRealCourse(payload: {
+  institution_id: string;
+  code: string;
+  title: string;
+  semester: string;
+  lecturer_id?: string;
+  description?: string;
+  department?: string;
+}): Promise<RealCourse> {
+  const res = await authFetch(`${API_BASE}/api/courses`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<RealCourse>(res);
+}
+
+export async function enrollStudentInCourse(courseId: string, userId: string): Promise<any> {
+  const res = await authFetch(
+    `${API_BASE}/api/courses/${encodeURIComponent(courseId)}/enrollments`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId, role: 'student' }),
+    }
+  );
+  return handleResponse(res);
+}
+
+export async function unenrollStudentFromCourse(courseId: string, studentUserId: string): Promise<void> {
+  const res = await authFetch(
+    `${API_BASE}/api/courses/${encodeURIComponent(courseId)}/enrollments/${encodeURIComponent(studentUserId)}`,
+    { method: 'DELETE' }
+  );
+  if (!res.ok) await handleResponse(res);
+}
