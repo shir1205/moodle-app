@@ -1,6 +1,7 @@
-import { AssignmentGrading } from './AssignmentGrading';
 import React, { useCallback, useEffect, useState } from 'react';
+import { useParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { AssignmentGrading } from './AssignmentGrading';
 import {
   AuthContext,
   UserRole,
@@ -18,10 +19,12 @@ import {
 } from '../services/coursesApi';
 
 interface Props {
-  courseId: string;
+  courseId?: string;
 }
 
-export const CourseContentWorkspace: React.FC<Props> = ({ courseId }) => {
+export const CourseContentWorkspace: React.FC<Props> = ({ courseId: propCourseId }) => {
+  const params = useParams<{ courseId?: string; id?: string }>();
+  const courseId = propCourseId || params.courseId || params.id || '';
   const { currentUser, role: accountRole } = useAuth();
 
   const normalizedRole: UserRole =

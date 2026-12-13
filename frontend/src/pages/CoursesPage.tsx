@@ -30,12 +30,7 @@ export const CoursesPage: React.FC = () => {
       setIsLoading(true);
       setLoadError(null);
       try {
-        const fetched = await CourseService.getCoursesForUser(
-          currentUser?.id || '',
-          role || ROLES.STUDENT,
-          currentUser?.assignedCourseIds || [],
-          controller.signal
-        );
+        const fetched = await CourseService.fetchMyCoursesFromApi(controller.signal);
         if (active) {
           setCourses(fetched);
         }
