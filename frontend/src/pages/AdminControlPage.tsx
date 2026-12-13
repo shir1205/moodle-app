@@ -55,6 +55,8 @@ export const AdminControlPage: React.FC = () => {
 
   // User Management state
   const [usersList, setUsersList] = useState<User[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState<boolean>(false);
+  const [usersError, setUsersError] = useState<string | null>(null);
   const [savingRole, setSavingRole] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [editingUser, setEditingUser] = useState<User | null>(null);
@@ -87,12 +89,26 @@ export const AdminControlPage: React.FC = () => {
   });
 
   const loadUsersFromBackend = async () => {
+    setLoadingUsers(true);
+    setUsersError(null);
     try {
       const backendUsers = await fetchAllUsersFromApi();
       setUsersList(backendUsers.map(mapBackendUser));
     } catch (err: any) {
       console.error('Failed to load users from backend:', err);
-      showToast(err?.message || 'לא ניתן לטעון את המשתמשים ממסד הנתונים', 'error');
+      const rawMessage = err?.message || '';
+      const isNetworkError =
+        rawMessage.includes('Failed to fetch') ||
+        rawMessage.includes('NetworkError') ||
+        rawMessage.includes('Load failed');
+      const friendlyMessage = isNetworkError
+        ? 'לא ניתן להתחבר לשרת כרגע — בדוק שהשרת פעיל ונסה שוב'
+        : rawMessage || 'לא ניתן לטעון את רשימת המשתמשים ממסד הנתונים';
+      setUsersError(friendlyMessage);
+      setUsersList([]);
+      showToast(friendlyMessage, 'error');
+    } finally {
+      setLoadingUsers(false);
     }
   };
 
@@ -144,7 +160,7 @@ export const AdminControlPage: React.FC = () => {
     try {
       await updateUserRoleInApi(editingUser.id, targetRole);
 
-     await loadUsersFromBackend();
+      await loadUsersFromBackend();
 
       AuthService.updateUserRole(currentUser.id, editingUser.id, targetRole, targetCourseIds);
       refreshUsers();
@@ -462,69 +478,104 @@ export const AdminControlPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredUsers.map((user) => (
-                  <tr key={user.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="py-3 px-3 font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      <img
-                        src={user.avatarUrl || 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=64&q=80'}
-                        alt={user.name}
-                        className="w-6 h-6 rounded-full object-cover shrink-0"
-                        referrerPolicy="no-referrer"
-                      />
-                      <span>{user.name}</span>
+                {loadingUsers ? (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                      טוען רשימת משתמשים...
                     </td>
-                    <td className="py-3 px-3 text-slate-600 dark:text-slate-300 font-mono">
-                      {user.email}
-                    </td>
-                    <td className="py-3 px-3">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          user.role === ROLES.ADMIN
-                            ? 'bg-amber-100 text-amber-800'
-                            : user.role === ROLES.LECTURER
-                            ? 'bg-teal-100 text-teal-800'
-                            : user.role === ROLES.TA
-                            ? 'bg-cyan-100 text-cyan-800'
-                            : 'bg-indigo-100 text-indigo-800'
-                        }`}
-                      >
-                        {ROLE_LABELS[user.role]}
-                      </span>
-                    </td>
-                    <td className="py-3 px-3">
-                      {user.twoFactorEnabled ? (
-                        <span className="text-teal-600 font-bold">פעיל ✓</span>
-                      ) : (
-                        <span className="text-slate-400">כבוי</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
-                      {user.department}
-                    </td>
-                    <td className="py-3 px-3 text-slate-500 tabular-nums">
-                      {new Date(user.registeredAt).toLocaleDateString('he-IL')}
-                    </td>
-                    <td className="py-3 px-3 text-end">
-                      <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                        {user.role === ROLES.LECTURER && (
-                          <button
-                            onClick={() => handleReset2FA(user)}
-                            className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 font-bold text-[11px] transition-colors border border-teal-200 dark:border-teal-800"
-                            title="איפוס 2FA למרצה (לדמו)"
-                          >
-                            איפוס 2FA למרצה (לדמו)
-                          </button>
-                        )}
+                  </tr>
+                ) : usersError ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 px-4 text-center">
+                      <div className="inline-flex flex-col items-center gap-2.5 p-4 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300">
+                        <div className="flex items-center gap-2 font-bold text-xs">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          <span>{usersError}</span>
+                        </div>
                         <button
-                          onClick={() => handleOpenEditUser(user)}
-                          className="px-3 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 font-bold text-[11px] transition-colors"
+                          type="button"
+                          onClick={loadUsersFromBackend}
+                          className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center gap-1.5 transition-colors"
                         >
-                          ערוך תפקיד ושיוך
+                          <RefreshCw className="w-3 h-3" />
+                          <span>נסה שוב</span>
                         </button>
                       </div>
                     </td>
                   </tr>
-                ))}
+                ) : filteredUsers.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                      {userSearch.trim()
+                        ? 'לא נמצאו משתמשים התואמים לחיפוש.'
+                        : 'אין משתמשים רשומים להצגה במערכת כרגע.'}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredUsers.map((user) => (
+                    <tr key={user.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="py-3 px-3 font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                        <img
+                          src={user.avatarUrl || 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=64&q=80'}
+                          alt={user.name}
+                          className="w-6 h-6 rounded-full object-cover shrink-0"
+                          referrerPolicy="no-referrer"
+                        />
+                        <span>{user.name}</span>
+                      </td>
+                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300 font-mono">
+                        {user.email}
+                      </td>
+                      <td className="py-3 px-3">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            user.role === ROLES.ADMIN
+                              ? 'bg-amber-100 text-amber-800'
+                              : user.role === ROLES.LECTURER
+                              ? 'bg-teal-100 text-teal-800'
+                              : user.role === ROLES.TA
+                              ? 'bg-cyan-100 text-cyan-800'
+                              : 'bg-indigo-100 text-indigo-800'
+                          }`}
+                        >
+                          {ROLE_LABELS[user.role]}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3">
+                        {user.twoFactorEnabled ? (
+                          <span className="text-teal-600 font-bold">פעיל ✓</span>
+                        ) : (
+                          <span className="text-slate-400">כבוי</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
+                        {user.department}
+                      </td>
+                      <td className="py-3 px-3 text-slate-500 tabular-nums">
+                        {new Date(user.registeredAt).toLocaleDateString('he-IL')}
+                      </td>
+                      <td className="py-3 px-3 text-end">
+                        <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                          {user.role === ROLES.LECTURER && (
+                            <button
+                              onClick={() => handleReset2FA(user)}
+                              className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 font-bold text-[11px] transition-colors border border-teal-200 dark:border-teal-800"
+                              title="איפוס 2FA למרצה (לדמו)"
+                            >
+                              איפוס 2FA למרצה (לדמו)
+                            </button>
+                          )}
+                          <button
+                            onClick={() => handleOpenEditUser(user)}
+                            className="px-3 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 font-bold text-[11px] transition-colors"
+                          >
+                            ערוך תפקיד ושיוך
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
