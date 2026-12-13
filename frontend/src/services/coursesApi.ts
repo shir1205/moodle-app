@@ -22,7 +22,7 @@ async function handleResponse<T>(res: Response): Promise<T> {
 
 // --- Story 19: Learning Units ---
 export async function fetchUnits(courseId: string) {
-  const res = await fetch(`${API_BASE}/api/courses/${courseId}/units`);
+  const res = await authFetch(`${API_BASE}/api/courses/${courseId}/units`);
   return handleResponse<any[]>(res);
 }
 

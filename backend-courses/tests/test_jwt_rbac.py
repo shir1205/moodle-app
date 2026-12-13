@@ -562,3 +562,47 @@ def test_grading_write_access(
         grades.upsert.assert_called_once()
     else:
         grades.update.assert_called_once()
+
+def test_course_units_require_jwt(client):
+    response = client.get(
+        f"/api/courses/{COURSE_ID}/units"
+    )
+
+    assert response.status_code == 401
+    main.supabase.table.assert_not_called()
+
+
+def test_unenrolled_student_cannot_view_units(client):
+    mock_student_course_access(enrolled=False)
+
+    response = client.get(
+        f"/api/courses/{COURSE_ID}/units",
+        headers=auth_headers(),
+    )
+
+    assert response.status_code == 403
+    main.supabase.table.assert_not_called()
+
+
+def test_enrolled_student_can_view_units(client):
+    mock_student_course_access(enrolled=True)
+
+    query = MagicMock()
+    query.select.return_value = query
+    query.eq.return_value = query
+    query.order.return_value = query
+    query.execute.return_value.data = [
+        {"id": "unit-test", "course_id": COURSE_ID}
+    ]
+
+    main.supabase.table.return_value = query
+
+    response = client.get(
+        f"/api/courses/{COURSE_ID}/units",
+        headers=auth_headers(),
+    )
+
+    assert response.status_code == 200
+    assert response.json()[0]["id"] == "unit-test"
+    query.eq.assert_any_call("course_id", COURSE_ID)
+

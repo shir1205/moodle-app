@@ -412,8 +412,15 @@ def create_learning_unit(
 
 
 @app.get("/api/courses/{course_id}/units")
-def get_course_units(course_id: str):
+def get_course_units(
+    course_id: str,
+    user: dict = Depends(
+        require_roles("student", "lecturer", "admin")
+    ),
+):
     ensure_db()
+    _verify_course_access(_get_courses_db(), course_id, user)
+
     res = (
         supabase.table("learning_units")
         .select("*")
