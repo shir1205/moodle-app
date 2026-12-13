@@ -415,6 +415,25 @@ export class AssignmentService {
     maxGrade?: number;
     allowedFormats?: string[];
   }): Promise<Assignment> {
+    return this.createAssignmentOnServer(params, 'draft');
+  }
+
+  /**
+   * יצירת מטלה בשרת (backend-courses). בפרסום (published) השרת גם שולח
+   * התראה ומייל לכל סטודנטי הקורס (Story 7.8).
+   */
+  static async createAssignmentOnServer(
+    params: {
+      courseId: string;
+      unitId: string;
+      title: string;
+      instructions: string;
+      dueDate: string;
+      maxGrade?: number;
+      allowedFormats?: string[];
+    },
+    status: 'draft' | 'published'
+  ): Promise<Assignment> {
     const response = await fetch(`${API_BASE}/api/assignments`, {
       method: 'POST',
       headers: getAuthHeaders(),
@@ -425,12 +444,19 @@ export class AssignmentService {
         instructions: params.instructions,
         due_date: params.dueDate,
         max_grade: params.maxGrade ?? ACADEMIC_THRESHOLDS.MAX_GRADE_DEFAULT,
-        status: 'draft',
+        status,
       }),
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to create assignment: ${response.status}`);
+      let detail = '';
+      try {
+        const body = await response.json();
+        detail = typeof body?.detail === 'string' ? body.detail : '';
+      } catch {
+        detail = '';
+      }
+      throw new Error(detail || `Failed to create assignment: ${response.status}`);
     }
 
     const data = await response.json();
