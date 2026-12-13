@@ -228,7 +228,7 @@ def login(payload: LoginRequest):
                 detail=f"החשבון נעול זמנית עקב ריבוי ניסיונות כושלים. נסה שוב בעוד {remaining_minutes} דקות.",
             )
 
-        login_error = None
+    login_error = None
     try:
         auth_res = supabase.auth.sign_in_with_password(
             {"email": email, "password": payload.password}
