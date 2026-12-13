@@ -12,7 +12,9 @@ import notification_trigger
 client = TestClient(app)
 
 
-def test_create_published_assignment_triggers_notifications():
+def test_create_published_assignment_triggers_notifications(
+    lecturer_headers, mock_course_access
+):
     mock_supabase = MagicMock()
     mock_supabase.table.return_value.insert.return_value.execute.return_value.data = [
         {
@@ -34,7 +36,7 @@ def test_create_published_assignment_triggers_notifications():
     ):
         res = client.post(
             "/api/assignments",
-            headers={"Authorization": "Bearer fake-jwt"},
+            headers=lecturer_headers,
             json={
                 "course_id": "course-1",
                 "unit_id": "unit-1",
@@ -48,14 +50,19 @@ def test_create_published_assignment_triggers_notifications():
 
     assert res.status_code == 201
     mock_trigger.assert_called_once()
+
     kwargs = mock_trigger.call_args.kwargs
+
     assert kwargs["course_id"] == "course-1"
     assert kwargs["assignment_id"] == "assign-pub1"
-    assert kwargs["authorization"] == "Bearer fake-jwt"
+    assert kwargs["authorization"] == lecturer_headers["Authorization"]
 
 
-def test_publish_draft_assignment_succeeds_even_when_core_unreachable(caplog):
+def test_publish_draft_assignment_succeeds_even_when_core_unreachable(
+    caplog, lecturer_headers, mock_course_access
+):
     mock_supabase = MagicMock()
+
     mock_supabase.table.return_value.select.return_value.eq.return_value.execute.return_value.data = [
         {
             "id": "assign-draft1",
@@ -65,6 +72,7 @@ def test_publish_draft_assignment_succeeds_even_when_core_unreachable(caplog):
             "status": "draft",
         }
     ]
+
     mock_supabase.table.return_value.update.return_value.eq.return_value.execute.return_value.data = [
         {
             "id": "assign-draft1",
@@ -85,12 +93,15 @@ def test_publish_draft_assignment_succeeds_even_when_core_unreachable(caplog):
     ):
         res = client.patch(
             "/api/assignments/assign-draft1/publish",
-            headers={"Authorization": "Bearer fake-jwt"},
+            headers=lecturer_headers,
         )
 
     assert res.status_code == 200
     assert res.json()["status"] == "published"
-    assert any("Notification trigger failed" in rec.message for rec in caplog.records)
+    assert any(
+        "Notification trigger failed" in rec.message
+        for rec in caplog.records
+    )
 
 
 def test_trigger_without_authorization_skips_cleanly(caplog):
@@ -102,5 +113,12 @@ def test_trigger_without_authorization_skips_cleanly(caplog):
             authorization=None,
         )
 
-    assert result == {"triggered": False, "reason": "missing_authorization"}
-    assert any("missing Authorization header" in rec.message for rec in caplog.records)
+    assert result == {
+        "triggered": False,
+        "reason": "missing_authorization",
+    }
+
+    assert any(
+        "missing Authorization header" in rec.message
+        for rec in caplog.records
+    )

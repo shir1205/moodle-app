@@ -22,24 +22,43 @@ interface Props {
   courseId?: string;
 }
 
-export const CourseContentWorkspace: React.FC<Props> = ({ courseId: propCourseId }) => {
+export const CourseContentWorkspace: React.FC<Props> = ({
+  courseId: propCourseId
+}) => {
   const params = useParams<{ courseId?: string; id?: string }>();
   const courseId = propCourseId || params.courseId || params.id || '';
   const { currentUser, role: accountRole } = useAuth();
+  const role = accountRole?.toUpperCase() ?? '';
 
-  const normalizedRole: UserRole =
-    accountRole?.toUpperCase() === 'STUDENT' ? 'STUDENT' : 'LECTURER';
-  const effectiveUserId = currentUser?.id || '';
+  if (!currentUser || !['LECTURER', 'STUDENT', 'ADMIN'].includes(role)) {
+    return (
+      <div dir="rtl" className="p-6 text-center">
+        יש להתחבר עם משתמש מורשה כדי לצפות בתוכן הקורס.
+      </div>
+    );
+  }
 
-  const auth: AuthContext = {
-    userId: effectiveUserId,
-    role: normalizedRole,
-  };
+  return (
+    <CourseContentSession
+      key={`${currentUser.id}:${role}:${courseId}`}
+      courseId={courseId}
+      auth={{ userId: currentUser.id, role: role as UserRole }}
+      userName={currentUser.name}
+    />
+  );
+};
+
+const CourseContentSession: React.FC<{
+  courseId: string;
+  auth: AuthContext;
+  userName: string;
+}> = ({ courseId, auth, userName }) => {
+  const role = auth.role;
+  const canManageCourse = role === 'LECTURER' || role === 'ADMIN';
 
   const [units, setUnits] = useState<any[]>([]);
   const [materials, setMaterials] = useState<any[]>([]);
-  const canManageMaterials =
-    accountRole?.toLowerCase() === 'lecturer' || accountRole?.toLowerCase() === 'admin';
+  const canManageMaterials = role === 'LECTURER';
   const [editingMaterial, setEditingMaterial] = useState<{
     id: string;
     title: string;
@@ -91,11 +110,11 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId: propCourseId
         setAssignUnitId(uData[0].id);
       }
 
-      if (normalizedRole === 'STUDENT' && effectiveUserId) {
+      if (role === 'STUDENT' && auth.userId) {
         const subsMap: Record<string, any> = {};
         await Promise.all(
           aData.map(async (a: any) => {
-            const subs = await fetchStudentSubmission(a.id, effectiveUserId);
+            const subs = await fetchStudentSubmission(a.id, auth.userId);
             if (subs.length > 0) subsMap[a.id] = subs[0];
           })
         );
@@ -104,7 +123,7 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId: propCourseId
     } catch (e: any) {
       showMsg('err', e.message);
     }
-  }, [courseId, normalizedRole, effectiveUserId, matUnitId]);
+  }, [courseId, role, auth.userId, matUnitId]);
 
   useEffect(() => {
     loadAllData();
@@ -240,9 +259,7 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId: propCourseId
       <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-4 rounded-xl shadow-sm border border-slate-200">
         <div>
           <h1 className="text-xl font-bold text-slate-900">תוכן קורס ומטלות — {courseId}</h1>
-          <p className="text-sm text-slate-500">
-            משתמש פעיל: {currentUser?.name || effectiveUserId || 'לא מחובר'} ({normalizedRole})
-          </p>
+          <p className="text-sm text-slate-500">משתמש פעיל: {userName} ({role})</p>
         </div>
       </div>
 
@@ -259,7 +276,7 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId: propCourseId
       )}
 
       {/* Lecturer Management Panel (Stories 19, 20, 22) */}
-      {normalizedRole === 'LECTURER' && (
+      {canManageCourse && (
         <div className="grid md:grid-cols-3 gap-4">
           {/* Story 19: Create Unit */}
           <form
@@ -498,9 +515,7 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId: propCourseId
       {/* Assignments & Submissions Display (Stories 25 & 26) */}
       <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-4">
         <h2 className="text-lg font-bold text-slate-900">
-          {normalizedRole === 'LECTURER'
-            ? 'כל המטלות בקורס (כולל טיוטות)'
-            : 'מטלות פתוחות להגשה'}
+          {canManageCourse ? 'כל המטלות בקורס (כולל טיוטות)' : 'מטלות פתוחות להגשה'}
         </h2>
         {assignments.length === 0 && (
           <p className="text-sm text-slate-500">אין מטלות להצגה.</p>
@@ -534,12 +549,12 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId: propCourseId
                   <p className="text-sm text-slate-600">{a.instructions}</p>
                 )}
 
-                {normalizedRole === 'LECTURER' && a.status === 'published' && (
+                {canManageCourse && a.status === 'published' && (
                   <AssignmentGrading assignmentId={a.id} />
                 )}
 
                 {/* Lecturer Publish Action */}
-                {normalizedRole === 'LECTURER' && a.status === 'draft' && (
+                {canManageCourse && a.status === 'draft' && (
                   <div>
                     <button
                       onClick={() => handlePublish(a.id)}
@@ -551,7 +566,7 @@ export const CourseContentWorkspace: React.FC<Props> = ({ courseId: propCourseId
                 )}
 
                 {/* Student Submission Action (Story 26) */}
-                {normalizedRole === 'STUDENT' && (
+                {role === 'STUDENT' && (
                   <div className="mt-2 pt-2 border-t flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs text-slate-600">
                       {existingSub
