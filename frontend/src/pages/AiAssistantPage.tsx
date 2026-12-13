@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { CourseService } from '../services/courseService';
@@ -14,6 +14,7 @@ import {
   SummaryResult,
   PracticeQuiz,
   AssignmentFeedbackResult,
+  Course,
 } from '../types';
 import {
   Sparkles,
@@ -141,32 +142,44 @@ export const AiAssistantPage: React.FC = () => {
   const initialCourseId = searchParams.get('courseId') || '';
   const initialTab = (searchParams.get('tab') as any) || 'chat';
 
-  const courses = useMemo(
-    () =>
-      CourseService.getCoursesForUser(
-        currentUser?.id || '',
-        role || ROLES.STUDENT,
-        currentUser?.assignedCourseIds || []
-      ),
-    [currentUser?.id, role, currentUser?.assignedCourseIds]
-  );
-
-  const [selectedCourseId, setSelectedCourseId] = useState<string>(() => {
-    if (initialCourseId && courses.some((c) => c.id === initialCourseId)) {
-      return initialCourseId;
-    }
-    return courses.length > 0 ? courses[0].id : '';
-  });
+  // הקורסים נטענים מהשרת (backend-courses) – אותם קורסים שמופיעים ב"הקורסים שלי"
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [coursesLoading, setCoursesLoading] = useState(true);
+  const [coursesError, setCoursesError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (courses.length === 0) {
-      if (selectedCourseId !== '') setSelectedCourseId('');
-      return;
-    }
+    const controller = new AbortController();
+    let active = true;
+    setCoursesLoading(true);
+    setCoursesError(null);
+    CourseService.fetchMyCoursesFromApi(controller.signal)
+      .then((fetched) => {
+        if (active) setCourses(fetched);
+      })
+      .catch((err: any) => {
+        if (active && err?.name !== 'AbortError') {
+          setCourses([]);
+          setCoursesError(err?.message || 'לא ניתן לטעון את הקורסים מהשרת כרגע.');
+        }
+      })
+      .finally(() => {
+        if (active) setCoursesLoading(false);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [currentUser?.id, role]);
+
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(initialCourseId);
+
+  useEffect(() => {
+    if (courses.length === 0) return;
     if (!courses.some((c) => c.id === selectedCourseId)) {
-      setSelectedCourseId(courses[0].id);
+      const fromLink = courses.find((c) => c.id === initialCourseId);
+      setSelectedCourseId(fromLink ? fromLink.id : courses[0].id);
     }
-  }, [courses, selectedCourseId]);
+  }, [courses, selectedCourseId, initialCourseId]);
 
   const selectedCourse = courses.find((c) => c.id === selectedCourseId);
 
@@ -212,6 +225,8 @@ export const AiAssistantPage: React.FC = () => {
   const [practiceCount, setPracticeCount] = useState(AI_CONFIG.DEFAULT_PRACTICE_QUESTIONS_COUNT);
   const [practiceQuiz, setPracticeQuiz] = useState<PracticeQuiz | null>(null);
   const [practiceLoading, setPracticeLoading] = useState(false);
+  const [practiceStudiedUpTo, setPracticeStudiedUpTo] = useState('');
+  const [practiceNotice, setPracticeNotice] = useState('');
   const [userAnswers, setUserAnswers] = useState<Record<string, number>>({});
   const [revealedSolutions, setRevealedSolutions] = useState(false);
 
@@ -317,9 +332,11 @@ export const AiAssistantPage: React.FC = () => {
   };
 
   // Handle Practice Quiz Generation
-  const handleGeneratePractice = async (e: React.FormEvent) => {
+   const handleGeneratePractice = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (practiceLoading) return;
     setPracticeLoading(true);
+    setPracticeNotice('');
     setUserAnswers({});
     setRevealedSolutions(false);
 
@@ -327,11 +344,13 @@ export const AiAssistantPage: React.FC = () => {
       const res = await AiService.generatePracticeQuiz(
         practiceTopic || (selectedCourse ? selectedCourse.title : 'מדעי המחשב'),
         practiceDifficulty,
-        practiceCount
+        practiceCount,
+        practiceStudiedUpTo
       );
       setPracticeQuiz(res.quiz);
-    } catch {
-      // safe fallback
+    } catch (error) {
+      setPracticeQuiz(null);
+      setPracticeNotice((error as Error)?.message || AI_CONFIG.BUSY_FALLBACK_MESSAGE);
     } finally {
       setPracticeLoading(false);
     }
@@ -406,7 +425,9 @@ export const AiAssistantPage: React.FC = () => {
             </select>
           ) : (
             <span className="py-1.5 px-3 text-xs sm:text-sm rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 font-medium">
-              אין קורסים משויכים למשתמש זה
+              {coursesLoading
+                ? 'טוען קורסים...'
+                : coursesError || 'אין קורסים משויכים למשתמש זה'}
             </span>
           )}
         </div>
@@ -751,6 +772,19 @@ export const AiAssistantPage: React.FC = () => {
                   <option value="hard">קשה (אתגר)</option>
                 </select>
               </div>
+              <div className="sm:col-span-4">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  עד איפה למדתי (יחידה / שבוע / נושא, לא חובה)
+                </label>
+                <input
+                  type="text"
+                  value={practiceStudiedUpTo}
+                  onChange={(e) => setPracticeStudiedUpTo(e.target.value)}
+                  placeholder="למשל: עד יחידה 4 - עצי חיפוש בינאריים"
+                  maxLength={200}
+                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                />
+              </div>
 
               <div>
                 <button
@@ -764,6 +798,22 @@ export const AiAssistantPage: React.FC = () => {
               </div>
             </form>
           </div>
+
+          {practiceNotice && (
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4" />
+              <span>{practiceNotice}</span>
+              <button
+                type="button"
+                onClick={handleGeneratePractice}
+                disabled={practiceLoading}
+                className="ms-2 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold flex items-center gap-1 disabled:opacity-50"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>נסה שוב</span>
+              </button>
+            </div>
+          )}
 
           {/* Practice Questions List */}
           {practiceQuiz && (

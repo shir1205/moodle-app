@@ -38,6 +38,10 @@ app.include_router(summary_router)
 from feedback_drafts_routes import router as feedback_drafts_router  # noqa: E402
 
 app.include_router(feedback_drafts_router)
+
+from practice_routes import router as practice_router  # noqa: E402
+
+app.include_router(practice_router)
 # מאפשר ל-Frontend (פורט 3000) לפנות לשירות
 app.add_middleware(
     CORSMiddleware,

@@ -1,6 +1,7 @@
-import { AssignmentGrading } from './AssignmentGrading';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { useParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { AssignmentGrading } from './AssignmentGrading';
 import {
   AuthContext,
   UserRole,
@@ -21,16 +22,37 @@ interface Props {
   courseId?: string;
 }
 
-export const CourseContentWorkspace: React.FC<Props> = ({ courseId = 'course-ds-101' }) => {
+export const CourseContentWorkspace: React.FC<Props> = ({
+  courseId: propCourseId
+}) => {
+  const params = useParams<{ courseId?: string; id?: string }>();
+  const courseId = propCourseId || params.courseId || params.id || '';
   const { currentUser, role: accountRole } = useAuth();
   const role = accountRole?.toUpperCase() ?? '';
+
   if (!currentUser || !['LECTURER', 'STUDENT', 'ADMIN'].includes(role)) {
-    return <div dir="rtl" className="p-6 text-center">יש להתחבר עם משתמש מורשה כדי לצפות בתוכן הקורס.</div>;
+    return (
+      <div dir="rtl" className="p-6 text-center">
+        יש להתחבר עם משתמש מורשה כדי לצפות בתוכן הקורס.
+      </div>
+    );
   }
-  return <CourseContentSession key={`${currentUser.id}:${role}:${courseId}`} courseId={courseId} auth={{ userId: currentUser.id, role: role as UserRole }} userName={currentUser.name} />;
+
+  return (
+    <CourseContentSession
+      key={`${currentUser.id}:${role}:${courseId}`}
+      courseId={courseId}
+      auth={{ userId: currentUser.id, role: role as UserRole }}
+      userName={currentUser.name}
+    />
+  );
 };
 
-const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; userName: string }> = ({ courseId, auth, userName }) => {
+const CourseContentSession: React.FC<{
+  courseId: string;
+  auth: AuthContext;
+  userName: string;
+}> = ({ courseId, auth, userName }) => {
   const role = auth.role;
   const canManageCourse = role === 'LECTURER' || role === 'ADMIN';
 
@@ -71,7 +93,8 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
     setTimeout(() => setFeedback(null), 5000);
   };
 
-  const loadAllData = async () => {
+  const loadAllData = useCallback(async () => {
+    if (!courseId) return;
     try {
       const [uData, mData, aData] = await Promise.all([
         fetchUnits(courseId),
@@ -87,7 +110,7 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
         setAssignUnitId(uData[0].id);
       }
 
-      if (role === 'STUDENT') {
+      if (role === 'STUDENT' && auth.userId) {
         const subsMap: Record<string, any> = {};
         await Promise.all(
           aData.map(async (a: any) => {
@@ -100,11 +123,11 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
     } catch (e: any) {
       showMsg('err', e.message);
     }
-  };
+  }, [courseId, role, auth.userId, matUnitId]);
 
   useEffect(() => {
     loadAllData();
-  }, [role, courseId]);
+  }, [loadAllData]);
 
   // Handlers
   const handleCreateUnit = async (e: React.FormEvent) => {
@@ -156,7 +179,12 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
       });
       setAssignTitle('');
       setAssignInstructions('');
-      showMsg('ok', status === 'draft' ? 'המטלה נשמרה כטיוטה (מוסתרת מסטודנטים)' : 'המטלה פורסמה לסטודנטים');
+      showMsg(
+        'ok',
+        status === 'draft'
+          ? 'המטלה נשמרה כטיוטה (מוסתרת מסטודנטים)'
+          : 'המטלה פורסמה לסטודנטים'
+      );
       loadAllData();
     } catch (e: any) {
       showMsg('err', e.message);
@@ -173,7 +201,7 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
     }
   };
 
-    async function handleSaveMaterial(event: React.FormEvent<HTMLFormElement>) {
+  async function handleSaveMaterial(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!editingMaterial || materialActionBusy) return;
 
@@ -251,7 +279,10 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
       {canManageCourse && (
         <div className="grid md:grid-cols-3 gap-4">
           {/* Story 19: Create Unit */}
-          <form onSubmit={handleCreateUnit} className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
+          <form
+            onSubmit={handleCreateUnit}
+            className="bg-white p-4 rounded-xl border border-slate-200 space-y-3"
+          >
             <h2 className="font-semibold text-slate-800">1. יחידת לימוד חדשה</h2>
             <input
               required
@@ -266,13 +297,19 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
               onChange={(e) => setUnitDesc(e.target.value)}
               className="w-full border rounded-lg px-3 py-2 text-sm"
             />
-            <button type="submit" className="w-full bg-indigo-600 text-white py-2 rounded-lg text-sm font-medium">
+            <button
+              type="submit"
+              className="w-full bg-indigo-600 text-white py-2 rounded-lg text-sm font-medium"
+            >
               הוסף יחידה
             </button>
           </form>
 
           {/* Story 20: Upload Material */}
-          <form onSubmit={handleUploadMaterial} className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
+          <form
+            onSubmit={handleUploadMaterial}
+            className="bg-white p-4 rounded-xl border border-slate-200 space-y-3"
+          >
             <h2 className="font-semibold text-slate-800">2. העלאת חומר לימוד</h2>
             <select
               value={matUnitId}
@@ -280,7 +317,9 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
               className="w-full border rounded-lg px-3 py-2 text-sm"
             >
               {units.map((u) => (
-                <option key={u.id} value={u.id}>{u.title}</option>
+                <option key={u.id} value={u.id}>
+                  {u.title}
+                </option>
               ))}
             </select>
             <input
@@ -295,7 +334,10 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
               onChange={(e) => setMatFile(e.target.files?.[0] || null)}
               className="w-full text-xs"
             />
-            <button type="submit" className="w-full bg-indigo-600 text-white py-2 rounded-lg text-sm font-medium">
+            <button
+              type="submit"
+              className="w-full bg-indigo-600 text-white py-2 rounded-lg text-sm font-medium"
+            >
               העלה (PDF / DOCX / PPTX)
             </button>
           </form>
@@ -347,19 +389,28 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
       {/* Units & Materials Display */}
       <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-4">
         <h2 className="text-lg font-bold text-slate-900">יחידות לימוד וחומרים</h2>
-        {units.length === 0 && <p className="text-sm text-slate-500">אין יחידות לימוד עדיין.</p>}
+        {units.length === 0 && (
+          <p className="text-sm text-slate-500">אין יחידות לימוד עדיין.</p>
+        )}
         {units.map((u) => (
           <div key={u.id} className="border border-slate-100 rounded-lg p-3 bg-slate-50">
             <div className="font-semibold text-slate-800">{u.title}</div>
-            {u.description && <p className="text-xs text-slate-500 mb-2">{u.description}</p>}
+            {u.description && (
+              <p className="text-xs text-slate-500 mb-2">{u.description}</p>
+            )}
             <ul className="space-y-1">
               {materials
                 .filter((m) => m.unit_id === u.id)
                 .map((m) => (
-                <li key={m.id} className="space-y-2 rounded border bg-white px-3 py-2 text-sm">
+                  <li
+                    key={m.id}
+                    className="space-y-2 rounded border bg-white px-3 py-2 text-sm"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <span>{m.title} ({m.file_type})</span>
+                        <span>
+                          {m.title} ({m.file_type})
+                        </span>
                         {m.description && (
                           <p className="text-xs text-slate-600">{m.description}</p>
                         )}
@@ -380,11 +431,13 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
                               type="button"
                               className="text-indigo-700"
                               disabled={materialActionBusy}
-                              onClick={() => setEditingMaterial({
-                                id: m.id,
-                                title: m.title,
-                                description: m.description ?? '',
-                              })}
+                              onClick={() =>
+                                setEditingMaterial({
+                                  id: m.id,
+                                  title: m.title,
+                                  description: m.description ?? '',
+                                })
+                              }
                             >
                               עריכה
                             </button>
@@ -401,51 +454,57 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
                       </div>
                     </div>
 
-                    {canManageMaterials && editingMaterial && editingMaterial.id === m.id && (
-                      <form onSubmit={handleSaveMaterial} className="space-y-2 border-t pt-2">
-                        <label className="block">
-                          שם החומר
-                          <input
-                            required
-                            className="block w-full rounded border p-2"
-                            value={editingMaterial.title}
-                            onChange={(event) => {
-                              const title = event.target.value;
-                              setEditingMaterial((current) => current ? { ...current, title } : current);
-                            }}
-                            disabled={materialActionBusy}
-                          />
-                        </label>
-                        <label className="block">
-                          תיאור
-                          <textarea
-                            className="block w-full rounded border p-2"
-                            value={editingMaterial.description}
-                            onChange={(event) => setEditingMaterial({
-                              ...editingMaterial,
-                              description: event.target.value,
-                            })}
-                            disabled={materialActionBusy}
-                          />
-                        </label>
-                        <div className="flex gap-3">
-                          <button
-                            type="submit"
-                            className="rounded bg-indigo-600 px-3 py-1 text-white"
-                            disabled={materialActionBusy || !editingMaterial.title.trim()}
-                          >
-                            שמירה
-                          </button>
-                          <button
-                            type="button"
-                            disabled={materialActionBusy}
-                            onClick={() => setEditingMaterial(null)}
-                          >
-                            ביטול
-                          </button>
-                        </div>
-                      </form>
-                    )}
+                    {canManageMaterials &&
+                      editingMaterial &&
+                      editingMaterial.id === m.id && (
+                        <form onSubmit={handleSaveMaterial} className="space-y-2 border-t pt-2">
+                          <label className="block">
+                            שם החומר
+                            <input
+                              required
+                              className="block w-full rounded border p-2"
+                              value={editingMaterial.title}
+                              onChange={(event) => {
+                                const title = event.target.value;
+                                setEditingMaterial((current) =>
+                                  current ? { ...current, title } : current
+                                );
+                              }}
+                              disabled={materialActionBusy}
+                            />
+                          </label>
+                          <label className="block">
+                            תיאור
+                            <textarea
+                              className="block w-full rounded border p-2"
+                              value={editingMaterial.description}
+                              onChange={(event) =>
+                                setEditingMaterial({
+                                  ...editingMaterial,
+                                  description: event.target.value,
+                                })
+                              }
+                              disabled={materialActionBusy}
+                            />
+                          </label>
+                          <div className="flex gap-3">
+                            <button
+                              type="submit"
+                              className="rounded bg-indigo-600 px-3 py-1 text-white"
+                              disabled={materialActionBusy || !editingMaterial.title.trim()}
+                            >
+                              שמירה
+                            </button>
+                            <button
+                              type="button"
+                              disabled={materialActionBusy}
+                              onClick={() => setEditingMaterial(null)}
+                            >
+                              ביטול
+                            </button>
+                          </div>
+                        </form>
+                      )}
                   </li>
                 ))}
             </ul>
@@ -458,7 +517,9 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
         <h2 className="text-lg font-bold text-slate-900">
           {canManageCourse ? 'כל המטלות בקורס (כולל טיוטות)' : 'מטלות פתוחות להגשה'}
         </h2>
-        {assignments.length === 0 && <p className="text-sm text-slate-500">אין מטלות להצגה.</p>}
+        {assignments.length === 0 && (
+          <p className="text-sm text-slate-500">אין מטלות להצגה.</p>
+        )}
         <div className="space-y-3">
           {assignments.map((a) => {
             const isExpired = new Date(a.due_date) < new Date();
@@ -475,12 +536,18 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
                       </span>
                     )}
                   </div>
-                  <span className={`text-xs ${isExpired ? 'text-rose-600 font-semibold' : 'text-slate-500'}`}>
+                  <span
+                    className={`text-xs ${
+                      isExpired ? 'text-rose-600 font-semibold' : 'text-slate-500'
+                    }`}
+                  >
                     דד-ליין: {new Date(a.due_date).toLocaleString('he-IL')}
                   </span>
                 </div>
 
-                {a.instructions && <p className="text-sm text-slate-600">{a.instructions}</p>}
+                {a.instructions && (
+                  <p className="text-sm text-slate-600">{a.instructions}</p>
+                )}
 
                 {canManageCourse && a.status === 'published' && (
                   <AssignmentGrading assignmentId={a.id} />
@@ -503,7 +570,9 @@ const CourseContentSession: React.FC<{ courseId: string; auth: AuthContext; user
                   <div className="mt-2 pt-2 border-t flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs text-slate-600">
                       {existingSub
-                        ? `✅ הוגש קובץ: ${existingSub.file_name} (${new Date(existingSub.updated_at).toLocaleString('he-IL')})`
+                        ? `✅ הוגש קובץ: ${existingSub.file_name} (${new Date(
+                            existingSub.updated_at
+                          ).toLocaleString('he-IL')})`
                         : 'טרם הוגש פתרון'}
                     </div>
 

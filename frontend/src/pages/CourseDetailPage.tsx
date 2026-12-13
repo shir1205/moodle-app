@@ -194,7 +194,7 @@ export const CourseDetailPage: React.FC = () => {
           title: uploadTitle,
           description: uploadDesc,
         },
-        (progress) => setUploadProgress(progress)
+        (progress: number) => setUploadProgress(progress)
       );
 
       setCourse(CourseService.getCourseById(course.id));

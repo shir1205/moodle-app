@@ -197,19 +197,22 @@ export const CreateAssignmentPage: React.FC = () => {
         return;
       }
 
-      const res = AssignmentService.createAssignment({
-        courseId: selectedCourseId,
-        unitId: selectedUnitId,
-        title: title.trim(),
-        instructions,
-        dueDate: fullDueIso,
-        maxGrade,
-        allowedFormats,
-        status,
-      });
-
-      if (!res.success) {
-        setFormError(res.error || 'אירעה שגיאה ביצירת המטלה');
+      try {
+        await AssignmentService.createAssignmentOnServer(
+          {
+            courseId: selectedCourseId,
+            unitId: selectedUnitId,
+            title: title.trim(),
+            instructions,
+            dueDate: fullDueIso,
+            maxGrade,
+            allowedFormats,
+          },
+          'published'
+        );
+      } catch (error: any) {
+        console.error('Failed to publish assignment:', error);
+        setFormError(error?.message || 'לא ניתן לפרסם את המטלה כרגע. נסי שוב מאוחר יותר.');
         return;
       }
 

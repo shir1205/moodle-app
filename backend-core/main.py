@@ -70,6 +70,18 @@ def get_supabase():
     return create_client(url, key)
 
 
+def get_service_supabase():
+    """חיבור עם מפתח השרת (service role) לטבלאות שמוגנות ב-RLS, כמו approved_users.
+    אם המפתח לא הוגדר מחזיר None, והקוד משתמש בחיבור הרגיל."""
+    from supabase import create_client
+
+    url = os.environ.get("SUPABASE_URL")
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+    if not url or not key:
+        return None
+    return create_client(url, key)
+
+
 def create_access_token(user_id: str, email: str, role: str = "student") -> str:
     """הנפקת JWT המכיל sub, email, role ותוקף (exp)"""
     now = datetime.now(timezone.utc)
@@ -135,7 +147,8 @@ def register(body: RegisterRequest):
     # 0. רשימה מאושרת (דרישת לקוח): רק מי שברשימה יכול להירשם, והתפקיד נלקח ממנה
     role = "student"
     if approval_required():
-        approved = find_approved_user(supabase, email)
+        # הטבלה מוגנת ב-RLS ללא מדיניות, לכן הבדיקה נעשית עם מפתח השרת (service role)
+        approved = find_approved_user(get_service_supabase() or supabase, email)
         if not approved:
             raise HTTPException(status_code=403, detail=NOT_APPROVED_MESSAGE)
         role = approved.get("role") or "student"
@@ -228,7 +241,7 @@ def login(payload: LoginRequest):
                 detail=f"החשבון נעול זמנית עקב ריבוי ניסיונות כושלים. נסה שוב בעוד {remaining_minutes} דקות.",
             )
 
-        login_error = None
+    login_error = None
     try:
         auth_res = supabase.auth.sign_in_with_password(
             {"email": email, "password": payload.password}
@@ -330,8 +343,11 @@ def verify_email(body: VerifyEmailRequest):
     if not body.access_token.strip():
         raise HTTPException(status_code=400, detail=INVALID_LINK_MESSAGE)
 
+    supabase = get_supabase()
+    if not supabase:
+        raise HTTPException(status_code=500, detail="חיבור ל-Supabase אינו מוגדר בשרת")
     try:
-        result = get_supabase().auth.get_user(body.access_token)
+        result = supabase.auth.get_user(body.access_token)
     except Exception:
         raise HTTPException(status_code=400, detail=INVALID_LINK_MESSAGE)
 
@@ -351,8 +367,11 @@ def resend_verification(body: ResendVerificationRequest):
     if "@" not in email:
         raise HTTPException(status_code=400, detail="כתובת אימייל לא תקינה")
 
+    supabase = get_supabase()
+    if not supabase:
+        raise HTTPException(status_code=500, detail="חיבור ל-Supabase אינו מוגדר בשרת")
     try:
-        get_supabase().auth.resend(
+        supabase.auth.resend(
             {
                 "type": "signup",
                 "email": email,
@@ -385,9 +404,8 @@ def read_profile(current_user: dict = Depends(get_current_user)):
 
     try:
         result = supabase.table("users").select("*").eq("email", email).limit(1).execute()
-    except Exception as e:
-        print("PROFILE SUPABASE ERROR:", e)
-        raise HTTPException(status_code=500, detail=f"לא ניתן לשלוף את פרטי הפרופיל: {e}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="לא ניתן לשלוף את פרטי הפרופיל כרגע")
 
     record = result.data[0] if result.data else None
     if not record:
@@ -536,43 +554,6 @@ def change_password(body: ChangePasswordRequest, current_user: dict = Depends(ge
 @app.post("/logout")
 def logout(current_user: dict = Depends(get_current_user)):
     return {"logged_out": True}
-# ---------------------------------------------------------------------------
-# סיפור 88 - אכיפת הרשאות מבוססת תפקידים (RBAC Middleware / Dependency)
-# ---------------------------------------------------------------------------
-
-VALID_ROLES = {"student", "ta", "lecturer", "admin"}
-
-
-def require_roles(*allowed_roles: str):
-    """Dependency לאכיפת הרשאות לפי תפקיד - מחזיר 403 Forbidden למשתמש לא מורשה"""
-    def role_checker(current_user: dict = Depends(get_current_user)) -> dict:
-        user_role = (current_user.get("role") or "student").strip().lower()
-        email = (current_user.get("email") or "").strip().lower()
-
-        supabase = get_supabase()
-        if supabase and email:
-            try:
-                res = (
-                    supabase.table("users")
-                    .select("role")
-                    .eq("email", email)
-                    .limit(1)
-                    .execute()
-                )
-                if res.data and res.data[0].get("role"):
-                    user_role = res.data[0]["role"].strip().lower()
-            except Exception:
-                pass
-
-        if user_role not in allowed_roles:
-            raise HTTPException(
-                status_code=403,
-                detail="אין לך הרשאה לבצע פעולה זו",
-            )
-        return {**current_user, "role": user_role}
-
-    return role_checker
-
 # ---------------------------------------------------------------------------
 # סיפור 87 (Tasks #184, #185) - ניהול תפקידים והרשאות (RBAC)
 # ---------------------------------------------------------------------------

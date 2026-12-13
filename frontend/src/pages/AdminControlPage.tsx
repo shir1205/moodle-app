@@ -1,6 +1,6 @@
 /**
- * @license
- * SPDX-License-Identifier: Apache-2.0
+- @license
+- SPDX-License-Identifier: Apache-2.0
  */
 
 import React, { useState, useEffect } from 'react';
@@ -11,7 +11,15 @@ import { AuthService } from '../services/authService';
 import { CourseService } from '../services/courseService';
 import { AnalyticsService } from '../services/analyticsService';
 import { NotificationService } from '../services/notificationService';
-import { fetchAllUsersFromApi, updateUserRoleInApi, BackendUserRecord } from '../services/adminApi';
+import {
+  fetchAllUsersFromApi,
+  updateUserRoleInApi,
+  fetchApprovedUsersFromApi,
+  importApprovedUsersCsvInApi,
+  deleteApprovedUserFromApi,
+  BackendUserRecord,
+  ApprovedUserRecord,
+} from '../services/adminApi';
 import { User, AuditLogEntry, SystemSettings } from '../types';
 import { Modal } from '../components/common/Modal';
 import { ROLES, ROLE_LABELS, UserRole } from '../config/constants';
@@ -31,7 +39,7 @@ import {
 } from 'lucide-react';
 
 export const AdminControlPage: React.FC = () => {
-  const { currentUser, allUsers, refreshUsers } = useAuth();
+  const { currentUser, refreshUsers } = useAuth();
   const { showToast } = useToast();
 
   const [activeTab, setActiveTab] = useState<'control' | 'users' | 'audit'>('control');
@@ -55,12 +63,21 @@ export const AdminControlPage: React.FC = () => {
 
   // User Management state
   const [usersList, setUsersList] = useState<User[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState<boolean>(false);
+  const [usersError, setUsersError] = useState<string | null>(null);
   const [savingRole, setSavingRole] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [targetRole, setTargetRole] = useState<UserRole>(ROLES.STUDENT);
   const [targetCourseIds, setTargetCourseIds] = useState<string[]>([]);
   const [showRoleConfirmModal, setShowRoleConfirmModal] = useState(false);
+
+  // Approved Users & CSV Import state
+  const [approvedUsers, setApprovedUsers] = useState<ApprovedUserRecord[]>([]);
+  const [approvedSearch, setApprovedSearch] = useState('');
+  const [csvText, setCsvText] = useState('');
+  const [csvRowErrors, setCsvRowErrors] = useState<any[]>([]);
+  const [importingCsv, setImportingCsv] = useState(false);
 
   // Audit Log state
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() =>
@@ -87,17 +104,43 @@ export const AdminControlPage: React.FC = () => {
   });
 
   const loadUsersFromBackend = async () => {
+    setLoadingUsers(true);
+    setUsersError(null);
     try {
       const backendUsers = await fetchAllUsersFromApi();
       setUsersList(backendUsers.map(mapBackendUser));
     } catch (err: any) {
       console.error('Failed to load users from backend:', err);
-      showToast(err?.message || 'לא ניתן לטעון את המשתמשים ממסד הנתונים', 'error');
+      const rawMessage = err?.message || '';
+      const isNetworkError =
+        rawMessage.includes('Failed to fetch') ||
+        rawMessage.includes('NetworkError') ||
+        rawMessage.includes('Load failed');
+      const friendlyMessage = isNetworkError
+        ? 'לא ניתן להתחבר לשרת כרגע — בדוק שהשרת פעיל ונסה שוב'
+        : rawMessage || 'לא ניתן לטעון את רשימת המשתמשים ממסד הנתונים';
+      setUsersError(friendlyMessage);
+      setUsersList([]);
+      showToast(friendlyMessage, 'error');
+    } finally {
+      setLoadingUsers(false);
+    }
+  };
+
+  const loadApprovedUsers = async () => {
+    try {
+      const list = await fetchApprovedUsersFromApi();
+      setApprovedUsers(list);
+    } catch (err: any) {
+      showToast(err?.message || 'שגיאה בטעינת הרשימה המאושרת', 'error');
     }
   };
 
   useEffect(() => {
     loadUsersFromBackend();
+    if (activeTab === 'users') {
+      loadApprovedUsers();
+    }
   }, [activeTab]);
 
   const filteredUsers = usersList.filter(
@@ -106,6 +149,61 @@ export const AdminControlPage: React.FC = () => {
       u.email.toLowerCase().includes(userSearch.toLowerCase()) ||
       (u.department || '').toLowerCase().includes(userSearch.toLowerCase())
   );
+
+  const filteredApprovedUsers = approvedUsers.filter((u) => {
+    const q = approvedSearch.toLowerCase();
+    const coursesStr = Array.isArray(u.course_codes)
+      ? u.course_codes.join(';').toLowerCase()
+      : String(u.course_codes || '').toLowerCase();
+    return (
+      u.email.toLowerCase().includes(q) ||
+      (u.full_name || '').toLowerCase().includes(q) ||
+      (u.role || '').toLowerCase().includes(q) ||
+      coursesStr.includes(q)
+    );
+  });
+
+  const handleCsvFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setCsvText(text);
+    setCsvRowErrors([]);
+  };
+
+  const handleImportCsvSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!csvText.trim()) {
+      showToast('יש לבחור קובץ CSV או להדביק תוכן CSV', 'error');
+      return;
+    }
+
+    setImportingCsv(true);
+    setCsvRowErrors([]);
+    try {
+      await importApprovedUsersCsvInApi(csvText);
+      setCsvText('');
+      await loadApprovedUsers();
+      showToast('קובץ ה-CSV יובא והרשימה המאושרת עודכנה בהצלחה!', 'success');
+    } catch (err: any) {
+      if (Array.isArray(err?.rowErrors) && err.rowErrors.length > 0) {
+        setCsvRowErrors(err.rowErrors);
+      }
+      showToast(err?.message || 'נמצאו שגיאות בייבוא ה-CSV', 'error');
+    } finally {
+      setImportingCsv(false);
+    }
+  };
+
+  const handleDeleteApprovedUser = async (email: string) => {
+    try {
+      await deleteApprovedUserFromApi(email);
+      setApprovedUsers((prev) => prev.filter((item) => item.email !== email));
+      showToast(`${email} הוסר מהרשימה המאושרת`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'שגיאה במחיקה מהרשימה המאושרת', 'error');
+    }
+  };
 
   const handleUpdateSettings = (e: React.FormEvent) => {
     e.preventDefault();
@@ -122,6 +220,9 @@ export const AdminControlPage: React.FC = () => {
     setNotificationsLog(NotificationService.getAllNotificationsLog());
     setAuditLogs(AuthService.getAuditLogs());
     loadUsersFromBackend();
+    if (activeTab === 'users') {
+      loadApprovedUsers();
+    }
     showToast('יומני המערכת רועננו', 'info');
   };
 
@@ -144,14 +245,17 @@ export const AdminControlPage: React.FC = () => {
     try {
       await updateUserRoleInApi(editingUser.id, targetRole);
 
-     await loadUsersFromBackend();
+      await loadUsersFromBackend();
 
       AuthService.updateUserRole(currentUser.id, editingUser.id, targetRole, targetCourseIds);
       refreshUsers();
       setAuditLogs(AuthService.getAuditLogs());
       setShowRoleConfirmModal(false);
       setEditingUser(null);
-      showToast(`תפקידו של ${editingUser.name} עודכן בהצלחה ל-${ROLE_LABELS[targetRole]}!`, 'success');
+      showToast(
+        `תפקידו של ${editingUser.name} עודכן בהצלחה ל-${ROLE_LABELS[targetRole]}!`,
+        'success'
+      );
     } catch (err: any) {
       showToast(err?.message || 'שגיאה בעדכון תפקיד המשתמש', 'error');
     } finally {
@@ -257,7 +361,9 @@ export const AdminControlPage: React.FC = () => {
             <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
               <div className="text-xs text-slate-500 font-semibold mb-1">שיעור הצלחת מיילים</div>
               <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-                {deliveryStats.emailSuccessRate !== null ? `${deliveryStats.emailSuccessRate}%` : 'לא זמין'}
+                {deliveryStats.emailSuccessRate !== null
+                  ? `${deliveryStats.emailSuccessRate}%`
+                  : 'לא זמין'}
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5">
                 {deliveryStats.emailSuccessRate !== null
@@ -268,10 +374,10 @@ export const AdminControlPage: React.FC = () => {
 
             <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
               <div className="text-xs text-slate-500 font-semibold mb-1">זמן תגובת אנליטיקה</div>
-              <div className="text-lg font-bold text-slate-500 dark:text-slate-400">
-                לא זמין
+              <div className="text-lg font-bold text-slate-500 dark:text-slate-400">לא זמין</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                מדד זמן תגובה טרם חובר לשרת (יעד: &lt; 2000ms)
               </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">מדד זמן תגובה טרם חובר לשרת (יעד: &lt; 2000ms)</div>
             </div>
 
             <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
@@ -280,7 +386,9 @@ export const AdminControlPage: React.FC = () => {
                 <span className="w-2.5 h-2.5 rounded-full bg-slate-400" />
                 <span>לא זמין בשרת</span>
               </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">ניטור SMTP בזמן אמת אינו מחובר לשרת</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                ניטור SMTP בזמן אמת אינו מחובר לשרת
+              </div>
             </div>
           </div>
 
@@ -403,7 +511,9 @@ export const AdminControlPage: React.FC = () => {
                         <td className="py-2.5 px-3 font-semibold">{log.userId}</td>
                         <td className="py-2.5 px-3">{log.type}</td>
                         <td className="py-2.5 px-3 max-w-xs truncate font-medium">{log.title}</td>
-                        <td className="py-2.5 px-3">{log.channel === 'both' ? 'באתר + מייל' : 'באתר'}</td>
+                        <td className="py-2.5 px-3">
+                          {log.channel === 'both' ? 'באתר + מייל' : 'באתר'}
+                        </td>
                         <td className="py-2.5 px-3">
                           {log.emailStatus === 'delivered' ? (
                             <span className="text-emerald-600 font-bold">נמסר ✓</span>
@@ -423,9 +533,9 @@ export const AdminControlPage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 2: USER MANAGEMENT TABLE & ROLE EDITING */}
+      {/* TAB 2: USER MANAGEMENT TABLE, ROLE EDITING & APPROVED USERS CSV */}
       {activeTab === 'users' && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
@@ -462,71 +572,212 @@ export const AdminControlPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredUsers.map((user) => (
-                  <tr key={user.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="py-3 px-3 font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      <img
-                        src={user.avatarUrl || 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=64&q=80'}
-                        alt={user.name}
-                        className="w-6 h-6 rounded-full object-cover shrink-0"
-                        referrerPolicy="no-referrer"
-                      />
-                      <span>{user.name}</span>
+                {loadingUsers ? (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                      טוען רשימת משתמשים...
                     </td>
-                    <td className="py-3 px-3 text-slate-600 dark:text-slate-300 font-mono">
-                      {user.email}
-                    </td>
-                    <td className="py-3 px-3">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          user.role === ROLES.ADMIN
-                            ? 'bg-amber-100 text-amber-800'
-                            : user.role === ROLES.LECTURER
-                            ? 'bg-teal-100 text-teal-800'
-                            : user.role === ROLES.TA
-                            ? 'bg-cyan-100 text-cyan-800'
-                            : 'bg-indigo-100 text-indigo-800'
-                        }`}
-                      >
-                        {ROLE_LABELS[user.role]}
-                      </span>
-                    </td>
-                    <td className="py-3 px-3">
-                      {user.twoFactorEnabled ? (
-                        <span className="text-teal-600 font-bold">פעיל ✓</span>
-                      ) : (
-                        <span className="text-slate-400">כבוי</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
-                      {user.department}
-                    </td>
-                    <td className="py-3 px-3 text-slate-500 tabular-nums">
-                      {new Date(user.registeredAt).toLocaleDateString('he-IL')}
-                    </td>
-                    <td className="py-3 px-3 text-end">
-                      <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                        {user.role === ROLES.LECTURER && (
-                          <button
-                            onClick={() => handleReset2FA(user)}
-                            className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 font-bold text-[11px] transition-colors border border-teal-200 dark:border-teal-800"
-                            title="איפוס 2FA למרצה (לדמו)"
-                          >
-                            איפוס 2FA למרצה (לדמו)
-                          </button>
-                        )}
+                  </tr>
+                ) : usersError ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 px-4 text-center">
+                      <div className="inline-flex flex-col items-center gap-2.5 p-4 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300">
+                        <div className="flex items-center gap-2 font-bold text-xs">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          <span>{usersError}</span>
+                        </div>
                         <button
-                          onClick={() => handleOpenEditUser(user)}
-                          className="px-3 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 font-bold text-[11px] transition-colors"
+                          type="button"
+                          onClick={loadUsersFromBackend}
+                          className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center gap-1.5 transition-colors"
                         >
-                          ערוך תפקיד ושיוך
+                          <RefreshCw className="w-3 h-3" />
+                          <span>נסה שוב</span>
                         </button>
                       </div>
                     </td>
                   </tr>
-                ))}
+                ) : filteredUsers.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                      {userSearch.trim()
+                        ? 'לא נמצאו משתמשים התואמים לחיפוש.'
+                        : 'אין משתמשים רשומים להצגה במערכת כרגע.'}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredUsers.map((user) => (
+                    <tr key={user.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="py-3 px-3 font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                        <img
+                          src={
+                            user.avatarUrl ||
+                            'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=64&q=80'
+                          }
+                          alt={user.name}
+                          className="w-6 h-6 rounded-full object-cover shrink-0"
+                          referrerPolicy="no-referrer"
+                        />
+                        <span>{user.name}</span>
+                      </td>
+                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300 font-mono">
+                        {user.email}
+                      </td>
+                      <td className="py-3 px-3">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            user.role === ROLES.ADMIN
+                              ? 'bg-amber-100 text-amber-800'
+                              : user.role === ROLES.LECTURER
+                              ? 'bg-teal-100 text-teal-800'
+                              : 'bg-indigo-100 text-indigo-800'
+                          }`}
+                        >
+                          {ROLE_LABELS[user.role] || user.role}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3">
+                        {user.twoFactorEnabled ? (
+                          <span className="text-teal-600 font-bold">פעיל ✓</span>
+                        ) : (
+                          <span className="text-slate-400">כבוי</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
+                        {user.department}
+                      </td>
+                      <td className="py-3 px-3 text-slate-500 tabular-nums">
+                        {new Date(user.registeredAt).toLocaleDateString('he-IL')}
+                      </td>
+                      <td className="py-3 px-3 text-end">
+                        <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                          {user.role === ROLES.LECTURER && (
+                            <button
+                              onClick={() => handleReset2FA(user)}
+                              className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 font-bold text-[11px] transition-colors border border-teal-200 dark:border-teal-800"
+                              title="איפוס 2FA למרצה (לדמו)"
+                            >
+                              איפוס 2FA למרצה (לדמו)
+                            </button>
+                          )}
+                          <button
+                            onClick={() => handleOpenEditUser(user)}
+                            className="px-3 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 font-bold text-[11px] transition-colors"
+                          >
+                            ערוך תפקיד ושיוך
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
+          </div>
+
+          {/* Approved Users CSV Upload & Table */}
+          <div className="pt-6 border-t border-slate-200 dark:border-slate-800 space-y-4">
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                רשימת משתמשים מאושרת והעלאת CSV (Approved Users)
+              </h3>
+              <p className="text-xs text-slate-500">
+                עמודות נדרשות: email, full_name, role (student / lecturer / admin), course_codes
+                (מופרדים ב-;)
+              </p>
+            </div>
+
+            <form onSubmit={handleImportCsvSubmit} className="space-y-3">
+              <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={handleCsvFileChange}
+                  className="text-xs text-slate-600 dark:text-slate-300"
+                />
+                <button
+                  type="submit"
+                  disabled={importingCsv}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold"
+                >
+                  {importingCsv ? 'מעלה CSV...' : 'ייבא רשימת CSV'}
+                </button>
+              </div>
+
+              <textarea
+                rows={4}
+                value={csvText}
+                onChange={(e) => setCsvText(e.target.value)}
+                placeholder={
+                  'email,full_name,role,course_codes\nstudent@example.com,ישראל ישראלי,student,CS101;CS102'
+                }
+                className="w-full p-3 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              />
+
+              {csvRowErrors.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1">
+                  <div className="font-bold">שגיאות שנמצאו בקובץ ה-CSV:</div>
+                  <ul className="list-disc list-inside space-y-0.5">
+                    {csvRowErrors.map((item, idx) => (
+                      <li key={idx}>
+                        {item?.row ?? item?.line ? `שורה ${item.row ?? item.line}: ` : ''}
+                        {item?.message || item?.error || item?.detail || JSON.stringify(item)}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </form>
+
+            <div className="flex items-center justify-between gap-3 pt-2">
+              <div className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                משתמשים מאושרים ({filteredApprovedUsers.length})
+              </div>
+              <input
+                type="text"
+                value={approvedSearch}
+                onChange={(e) => setApprovedSearch(e.target.value)}
+                placeholder="חיפוש לפי מייל, שם, תפקיד או קורס..."
+                className="w-full sm:w-64 px-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              />
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-start text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-400">
+                    <th className="py-2 px-3 text-start">מייל</th>
+                    <th className="py-2 px-3 text-start">שם מלא</th>
+                    <th className="py-2 px-3 text-start">תפקיד</th>
+                    <th className="py-2 px-3 text-start">קודי קורסים</th>
+                    <th className="py-2 px-3 text-end">מחיקה</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredApprovedUsers.map((item) => (
+                    <tr key={item.email} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="py-2 px-3 font-mono">{item.email}</td>
+                      <td className="py-2 px-3">{item.full_name}</td>
+                      <td className="py-2 px-3">{item.role}</td>
+                      <td className="py-2 px-3 font-mono">
+                        {Array.isArray(item.course_codes)
+                          ? item.course_codes.join(';')
+                          : item.course_codes || '-'}
+                      </td>
+                      <td className="py-2 px-3 text-end">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteApprovedUser(item.email)}
+                          className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px]"
+                        >
+                          מחק
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
 
           {/* Institutional Courses Management Card (Admin Only) */}
@@ -567,7 +818,10 @@ export const AdminControlPage: React.FC = () => {
                     {course.title}
                   </h4>
                   <div className="text-[11px] text-slate-500">
-                    מרצה אחראי: <strong className="text-slate-700 dark:text-slate-300">{course.lecturerName}</strong>
+                    מרצה אחראי:{' '}
+                    <strong className="text-slate-700 dark:text-slate-300">
+                      {course.lecturerName}
+                    </strong>
                   </div>
                   <div className="flex items-center justify-between pt-1 text-[11px]">
                     <span className="text-slate-400">{course.units.length} יחידות לימוד</span>
@@ -602,18 +856,20 @@ export const AdminControlPage: React.FC = () => {
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {auditLogs.map((entry) => (
-                <div key={entry.id} className="py-3.5 flex items-start justify-between gap-4">
-                  <div className="space-y-0.5">
-                    <div className="text-xs font-bold text-slate-900 dark:text-white">
-                      {entry.action}: {entry.details}
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      בוצע ע״י <strong>{entry.performedByUserName}</strong> עבור{' '}
-                      <strong>{entry.targetUserName}</strong>
-                    </div>
+                <div
+                  key={entry.id}
+                  className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div>
+                    <div className="font-bold text-slate-900 dark:text-white">{entry.action}</div>
+                    {entry.details && (
+                      <div className="text-slate-500 mt-0.5">{entry.details}</div>
+                    )}
                   </div>
-                  <div className="text-end text-[11px] text-slate-400 tabular-nums shrink-0">
-                    {new Date(entry.timestamp).toLocaleString('he-IL')}
+                  <div className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                    {entry.timestamp
+                      ? new Date(entry.timestamp).toLocaleString('he-IL')
+                      : ''}
                   </div>
                 </div>
               ))}
@@ -622,112 +878,104 @@ export const AdminControlPage: React.FC = () => {
         </div>
       )}
 
-      {/* Edit User Modal */}
-      <Modal
-        isOpen={!!editingUser && !showRoleConfirmModal}
-        onClose={() => setEditingUser(null)}
-        title={`עריכת משתמש: ${editingUser?.name}`}
-      >
-        <div className="space-y-4">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              בחר תפקיד במערכת
-            </label>
-            <select
-              value={targetRole}
-              onChange={(e) => setTargetRole(e.target.value as UserRole)}
-              className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
-            >
-              <option value={ROLES.STUDENT}>סטודנט (Student)</option>
-              <option value={ROLES.TA}>מתרגל (Teaching Assistant)</option>
-              <option value={ROLES.LECTURER}>מרצה (Lecturer - 2FA חובה)</option>
-              <option value={ROLES.ADMIN}>מנהל מערכת (Admin)</option>
-            </select>
-          </div>
+      {/* Edit User Role & Course Modal */}
+      {editingUser && (
+        <Modal
+          isOpen={Boolean(editingUser)}
+          onClose={() => {
+            setEditingUser(null);
+            setShowRoleConfirmModal(false);
+          }}
+          title={`עריכת תפקיד ושיוך — ${editingUser.name}`}
+        >
+          <div className="space-y-4 text-xs">
+            <div>
+              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                תפקיד במערכת
+              </label>
+              <select
+                value={targetRole}
+                onChange={(e) => setTargetRole(e.target.value as UserRole)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              >
+                <option value={ROLES.STUDENT}>{ROLE_LABELS[ROLES.STUDENT] || 'סטודנט'}</option>
+                <option value={ROLES.LECTURER}>{ROLE_LABELS[ROLES.LECTURER] || 'מרצה'}</option>
+                <option value={ROLES.ADMIN}>{ROLE_LABELS[ROLES.ADMIN] || 'אדמין'}</option>
+              </select>
+            </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              הקצאת קורסים משויכים
-            </label>
-            <div className="space-y-1.5 max-h-44 overflow-y-auto border p-2.5 rounded-xl border-slate-200 dark:border-slate-700">
-              {courses.map((course) => (
-                <label
-                  key={course.id}
-                  className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800 p-1 rounded"
-                >
-                  <input
-                    type="checkbox"
-                    checked={targetCourseIds.includes(course.id)}
-                    onChange={() => handleCourseAssignmentToggle(course.id)}
-                    className="rounded text-indigo-600"
-                  />
-                  <span>
-                    {course.code} - {course.title}
-                  </span>
-                </label>
-              ))}
+            <div>
+              <div className="font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                שיוך לקורסים
+              </div>
+              <div className="max-h-40 overflow-y-auto space-y-1.5 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5">
+                {courses.map((c) => (
+                  <label key={c.id} className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={targetCourseIds.includes(c.id)}
+                      onChange={() => handleCourseAssignmentToggle(c.id)}
+                    />
+                    <span>
+                      {c.code} — {c.title}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingUser(null)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowRoleConfirmModal(true)}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold"
+              >
+                המשך לאישור
+              </button>
             </div>
           </div>
+        </Modal>
+      )}
 
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setEditingUser(null)}
-              className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl"
-            >
-              ביטול
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowRoleConfirmModal(true)}
-              className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-sm"
-            >
-              המשך לאישור שינוי תפקיד
-            </button>
-          </div>
-        </div>
-      </Modal>
-
-      {/* Mandatory Confirmation Dialog (Scenario 1 Requirement) */}
-      <Modal
-        isOpen={showRoleConfirmModal}
-        onClose={() => setShowRoleConfirmModal(false)}
-        title="אישור שינוי תפקיד משתמש"
-      >
-        <div className="space-y-4">
-          <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-            האם לשנות את התפקיד של{' '}
-            <strong className="text-slate-900 dark:text-white">{editingUser?.name}</strong> מ-
-            {editingUser && ROLE_LABELS[editingUser.role]} ל-
-            <strong className="text-indigo-600 dark:text-indigo-400">
-              {ROLE_LABELS[targetRole]}
-            </strong>
-            ?
-          </p>
-          {targetRole === ROLES.LECTURER && editingUser?.role !== ROLES.LECTURER && (
-            <div className="p-3 rounded-xl bg-amber-50 text-amber-900 text-xs border border-amber-200">
-              שינוי לתפקיד מרצה יחייב את המשתמש לעבור תהליך הגדרת אימות דו-שלבי (2FA) בכניסתו הבאה.
+      {/* Confirm Role Change Modal */}
+      {showRoleConfirmModal && editingUser && (
+        <Modal
+          isOpen={showRoleConfirmModal}
+          onClose={() => setShowRoleConfirmModal(false)}
+          title="אישור שינוי תפקיד"
+        >
+          <div className="space-y-4 text-xs">
+            <p className="text-slate-600 dark:text-slate-300">
+              לשנות את התפקיד של <strong>{editingUser.name}</strong> ל-
+              <strong>{ROLE_LABELS[targetRole] || targetRole}</strong>?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowRoleConfirmModal(false)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold"
+              >
+                חזרה
+              </button>
+              <button
+                type="button"
+                disabled={savingRole}
+                onClick={handleConfirmRoleChange}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold"
+              >
+                {savingRole ? 'שומר...' : 'אשר ועדכן'}
+              </button>
             </div>
-          )}
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setShowRoleConfirmModal(false)}
-              className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl"
-            >
-              ביטול
-            </button>
-            <button
-              type="button"
-              disabled={savingRole}
-              onClick={handleConfirmRoleChange}
-              className="px-5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-sm disabled:opacity-50"
-            >
-              {savingRole ? 'שומר...' : 'אשר ועדכן תפקיד'}
-            </button>
           </div>
-        </div>
-      </Modal>
+        </Modal>
+      )}
     </div>
   );
 };

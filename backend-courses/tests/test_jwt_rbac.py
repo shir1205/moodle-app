@@ -176,8 +176,57 @@ def test_student_cannot_view_another_students_submission(client):
     assert response.status_code == 403
     main.supabase.table.assert_not_called()
 
+def mock_student_course_access(enrolled=True, status="published"):
+    assignment_query = MagicMock()
+    assignment_query.select.return_value = assignment_query
+    assignment_query.eq.return_value = assignment_query
+    assignment_query.limit.return_value = assignment_query
+    assignment_query.execute.return_value.data = [
+        {
+            "course_id": COURSE_ID,
+            "status": status,
+        }
+    ]
+
+    course_query = MagicMock()
+    course_query.select.return_value = course_query
+    course_query.eq.return_value = course_query
+    course_query.limit.return_value = course_query
+    course_query.execute.return_value.data = [
+        {
+            "id": COURSE_ID,
+            "lecturer_id": LECTURER_ID,
+        }
+    ]
+
+    enrollment_query = MagicMock()
+    enrollment_query.select.return_value = enrollment_query
+    enrollment_query.eq.return_value = enrollment_query
+    enrollment_query.limit.return_value = enrollment_query
+    enrollment_query.execute.return_value.data = (
+        [{"course_id": COURSE_ID, "role": "student"}]
+        if enrolled else []
+    )
+
+    approved_query = MagicMock()
+    approved_query.select.return_value = approved_query
+    approved_query.eq.return_value = approved_query
+    approved_query.limit.return_value = approved_query
+    approved_query.execute.return_value.data = []
+
+    tables = {
+        "assignments": assignment_query,
+        "courses": course_query,
+        "enrollments": enrollment_query,
+        "approved_users": approved_query,
+    }
+
+    main.submissions_db.table.side_effect = tables.__getitem__
+
+    return enrollment_query
 
 def test_student_submissions_are_filtered_by_identity(client):
+    mock_student_course_access()
     query = main.supabase.table.return_value.select.return_value
     query.eq.return_value = query
     query.execute.return_value.data = []
@@ -193,6 +242,8 @@ def test_student_submissions_are_filtered_by_identity(client):
 
 
 def test_student_only_requests_published_assignments(client):
+    mock_student_course_access()
+
     query = main.supabase.table.return_value.select.return_value
     query.eq.return_value = query
     query.execute.return_value.data = []
@@ -206,18 +257,38 @@ def test_student_only_requests_published_assignments(client):
     query.eq.assert_any_call("status", "published")
 
 
-def mock_lecturer_membership(allowed):
-    membership_query = (
-        main.submissions_db.table.return_value
-        .select.return_value
-    )
+def mock_lecturer_membership(allowed=True):
+    course_query = MagicMock()
+    course_query.select.return_value = course_query
+    course_query.eq.return_value = course_query
+    course_query.limit.return_value = course_query
 
+    course_query.execute.return_value.data = [
+        {
+            "id": COURSE_ID,
+            "lecturer_id": "another-lecturer",
+        }
+    ]
+
+    membership_query = MagicMock()
+    membership_query.select.return_value = membership_query
     membership_query.eq.return_value = membership_query
     membership_query.limit.return_value = membership_query
 
     membership_query.execute.return_value.data = (
         [{"lecturer_id": LECTURER_ID}] if allowed else []
     )
+
+    def table_side_effect(table_name):
+        if table_name == "courses":
+            return course_query
+
+        if table_name == "course_lecturers":
+            return membership_query
+
+        raise AssertionError(f"Unexpected table: {table_name}")
+
+    main.submissions_db.table.side_effect = table_side_effect
 
     return membership_query
 
@@ -303,3 +374,191 @@ def test_authorized_lecturer_can_publish_assignment(client):
     assert notification_args["assignment_id"] == ASSIGNMENT_ID
     assert notification_args["course_id"] == COURSE_ID
     assert notification_args["authorization"] == headers["Authorization"]
+
+def test_unenrolled_student_cannot_view_submissions(client):
+    mock_student_course_access(enrolled=False)
+
+    response = client.get(
+        f"/api/assignments/{ASSIGNMENT_ID}/submissions",
+        headers=auth_headers(),
+    )
+
+    assert response.status_code == 403
+    main.supabase.table.assert_not_called()
+
+
+def test_student_cannot_view_draft_assignment_submissions(client):
+    mock_student_course_access(
+        enrolled=True,
+        status="draft",
+    )
+
+    response = client.get(
+        f"/api/assignments/{ASSIGNMENT_ID}/submissions",
+        headers=auth_headers(),
+    )
+
+    assert response.status_code == 404
+    main.supabase.table.assert_not_called()
+
+@pytest.mark.parametrize(
+    "access_type,expected_status",
+    [
+        ("owner", 200),
+        ("member", 200),
+        ("unassigned", 403),
+    ],
+)
+@pytest.mark.parametrize(
+    "endpoint",
+    ["submissions", "grading-submissions"],
+)
+def test_lecturer_submission_access(
+    client, access_type, expected_status, endpoint
+):
+    def make_query(data):
+        query = MagicMock()
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.order.return_value = query
+        query.execute.return_value.data = data
+        return query
+
+    tables = {
+        "assignments": make_query([
+            {
+                "course_id": COURSE_ID,
+                "status": "published",
+                "title": "Test assignment",
+                "max_grade": 100,
+            }
+        ]),
+        "courses": make_query([
+            {
+                "id": COURSE_ID,
+                "lecturer_id": (
+                    LECTURER_ID
+                    if access_type == "owner"
+                    else "another-lecturer"
+                ),
+            }
+        ]),
+        "course_lecturers": make_query(
+            [{"lecturer_id": LECTURER_ID}]
+            if access_type == "member"
+            else []
+        ),
+        "submissions": make_query([]),
+    }
+
+    main.submissions_db.table.side_effect = tables.__getitem__
+
+    main.supabase.table.return_value = tables["submissions"]
+
+    response = client.get(
+        f"/api/assignments/{ASSIGNMENT_ID}/{endpoint}",
+        headers=auth_headers("lecturer", LECTURER_ID),
+    )
+
+    assert response.status_code == expected_status
+
+    if expected_status == 403:
+        tables["submissions"].select.assert_not_called()
+
+@pytest.mark.parametrize(
+    "access_type,expected_status",
+    [
+        ("owner", 200),
+        ("member", 200),
+        ("unassigned", 403),
+        ("student", 403),
+    ],
+)
+@pytest.mark.parametrize("action", ["save", "publish"])
+def test_grading_write_access(
+    client, access_type, expected_status, action
+):
+    def make_query(data):
+        query = MagicMock()
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.upsert.return_value = query
+        query.update.return_value = query
+        query.is_.return_value = query
+        query.execute.return_value.data = data
+        return query
+
+    submission_id = "submission-test"
+
+    tables = {
+        "submissions": make_query([
+            {"assignment_id": ASSIGNMENT_ID}
+        ]),
+        "assignments": make_query([
+            {
+                "course_id": COURSE_ID,
+                "max_grade": 100,
+            }
+        ]),
+        "courses": make_query([
+            {
+                "id": COURSE_ID,
+                "lecturer_id": (
+                    LECTURER_ID
+                    if access_type == "owner"
+                    else "another-lecturer"
+                ),
+            }
+        ]),
+        "course_lecturers": make_query(
+            [{"lecturer_id": LECTURER_ID}]
+            if access_type == "member"
+            else []
+        ),
+        "submission_grades": make_query([
+            {
+                "submission_id": submission_id,
+                "grade": 90,
+                "feedback": "Good work",
+            }
+        ]),
+    }
+
+    main.submissions_db.table.side_effect = tables.__getitem__
+
+    headers = (
+        auth_headers()
+        if access_type == "student"
+        else auth_headers("lecturer", LECTURER_ID)
+    )
+
+    path = f"/api/submissions/{submission_id}/grade"
+
+    if action == "save":
+        response = client.put(
+            path,
+            headers=headers,
+            json={
+                "grade": 90,
+                "feedback": "Good work",
+            },
+        )
+    else:
+        response = client.post(
+            f"{path}/publish",
+            headers=headers,
+        )
+
+    assert response.status_code == expected_status
+
+    grades = tables["submission_grades"]
+
+    if expected_status == 403:
+        grades.upsert.assert_not_called()
+        grades.update.assert_not_called()
+    elif action == "save":
+        grades.upsert.assert_called_once()
+    else:
+        grades.update.assert_called_once()
