@@ -3,11 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
 import { CourseService } from '../services/courseService';
 import { AiService } from '../services/aiService';
-import { AI_CONFIG } from '../config/constants';
+import { AI_CONFIG, ROLES } from '../config/constants';
 import {
   AiChatMessage,
   SummaryResult,
@@ -135,15 +136,39 @@ const renderFormattedMarkdown = (content: string) => {
 };
 
 export const AiAssistantPage: React.FC = () => {
+  const { currentUser, role } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialCourseId = searchParams.get('courseId') || '';
   const initialTab = (searchParams.get('tab') as any) || 'chat';
 
-  const courses = CourseService.getCourses();
-  const [selectedCourseId, setSelectedCourseId] = useState<string>(
-    initialCourseId || (courses.length > 0 ? courses[0].id : '')
+  const courses = useMemo(
+    () =>
+      CourseService.getCoursesForUser(
+        currentUser?.id || '',
+        role || ROLES.STUDENT,
+        currentUser?.assignedCourseIds || []
+      ),
+    [currentUser?.id, role, currentUser?.assignedCourseIds]
   );
-  const selectedCourse = CourseService.getCourseById(selectedCourseId);
+
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(() => {
+    if (initialCourseId && courses.some((c) => c.id === initialCourseId)) {
+      return initialCourseId;
+    }
+    return courses.length > 0 ? courses[0].id : '';
+  });
+
+  useEffect(() => {
+    if (courses.length === 0) {
+      if (selectedCourseId !== '') setSelectedCourseId('');
+      return;
+    }
+    if (!courses.some((c) => c.id === selectedCourseId)) {
+      setSelectedCourseId(courses[0].id);
+    }
+  }, [courses, selectedCourseId]);
+
+  const selectedCourse = courses.find((c) => c.id === selectedCourseId);
 
   const [activeTab, setActiveTab] = useState<'chat' | 'summary' | 'practice' | 'feedback'>(
     initialTab
@@ -152,7 +177,11 @@ export const AiAssistantPage: React.FC = () => {
   // Sync tab with URL
   const handleTabChange = (tab: 'chat' | 'summary' | 'practice' | 'feedback') => {
     setActiveTab(tab);
-    setSearchParams({ courseId: selectedCourseId, tab });
+    if (selectedCourseId) {
+      setSearchParams({ courseId: selectedCourseId, tab });
+    } else {
+      setSearchParams({ tab });
+    }
   };
 
   // 1. SMART CHAT STATE
@@ -360,20 +389,26 @@ export const AiAssistantPage: React.FC = () => {
         {/* Selected Course Selector */}
         <div className="flex items-center gap-2 shrink-0">
           <BookOpen className="w-4 h-4 text-indigo-500" />
-          <select
-            value={selectedCourseId}
-            onChange={(e) => {
-              setSelectedCourseId(e.target.value);
-              setSearchParams({ courseId: e.target.value, tab: activeTab });
-            }}
-            className="py-1.5 px-3 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          >
-            {courses.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.code} - {c.title}
-              </option>
-            ))}
-          </select>
+          {courses.length > 0 ? (
+            <select
+              value={selectedCourseId}
+              onChange={(e) => {
+                setSelectedCourseId(e.target.value);
+                setSearchParams({ courseId: e.target.value, tab: activeTab });
+              }}
+              className="py-1.5 px-3 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              {courses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.code} - {c.title}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="py-1.5 px-3 text-xs sm:text-sm rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 font-medium">
+              אין קורסים משויכים למשתמש זה
+            </span>
+          )}
         </div>
       </div>
 
