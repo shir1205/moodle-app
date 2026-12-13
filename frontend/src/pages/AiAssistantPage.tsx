@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { CourseService } from '../services/courseService';
@@ -14,6 +14,7 @@ import {
   SummaryResult,
   PracticeQuiz,
   AssignmentFeedbackResult,
+  Course,
 } from '../types';
 import {
   Sparkles,
@@ -141,32 +142,44 @@ export const AiAssistantPage: React.FC = () => {
   const initialCourseId = searchParams.get('courseId') || '';
   const initialTab = (searchParams.get('tab') as any) || 'chat';
 
-  const courses = useMemo(
-    () =>
-      CourseService.getCoursesForUser(
-        currentUser?.id || '',
-        role || ROLES.STUDENT,
-        currentUser?.assignedCourseIds || []
-      ),
-    [currentUser?.id, role, currentUser?.assignedCourseIds]
-  );
-
-  const [selectedCourseId, setSelectedCourseId] = useState<string>(() => {
-    if (initialCourseId && courses.some((c) => c.id === initialCourseId)) {
-      return initialCourseId;
-    }
-    return courses.length > 0 ? courses[0].id : '';
-  });
+  // הקורסים נטענים מהשרת (backend-courses) – אותם קורסים שמופיעים ב"הקורסים שלי"
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [coursesLoading, setCoursesLoading] = useState(true);
+  const [coursesError, setCoursesError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (courses.length === 0) {
-      if (selectedCourseId !== '') setSelectedCourseId('');
-      return;
-    }
+    const controller = new AbortController();
+    let active = true;
+    setCoursesLoading(true);
+    setCoursesError(null);
+    CourseService.fetchMyCoursesFromApi(controller.signal)
+      .then((fetched) => {
+        if (active) setCourses(fetched);
+      })
+      .catch((err: any) => {
+        if (active && err?.name !== 'AbortError') {
+          setCourses([]);
+          setCoursesError(err?.message || 'לא ניתן לטעון את הקורסים מהשרת כרגע.');
+        }
+      })
+      .finally(() => {
+        if (active) setCoursesLoading(false);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [currentUser?.id, role]);
+
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(initialCourseId);
+
+  useEffect(() => {
+    if (courses.length === 0) return;
     if (!courses.some((c) => c.id === selectedCourseId)) {
-      setSelectedCourseId(courses[0].id);
+      const fromLink = courses.find((c) => c.id === initialCourseId);
+      setSelectedCourseId(fromLink ? fromLink.id : courses[0].id);
     }
-  }, [courses, selectedCourseId]);
+  }, [courses, selectedCourseId, initialCourseId]);
 
   const selectedCourse = courses.find((c) => c.id === selectedCourseId);
 
@@ -412,7 +425,9 @@ export const AiAssistantPage: React.FC = () => {
             </select>
           ) : (
             <span className="py-1.5 px-3 text-xs sm:text-sm rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 font-medium">
-              אין קורסים משויכים למשתמש זה
+              {coursesLoading
+                ? 'טוען קורסים...'
+                : coursesError || 'אין קורסים משויכים למשתמש זה'}
             </span>
           )}
         </div>
