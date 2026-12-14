@@ -3,7 +3,8 @@
  * פניות לשרת backend-core (פורט 8001) לאימות מייל ולשליחה חוזרת של מייל האימות.
  */
 
-const CORE_API_URL = 'http://localhost:8001';
+const CORE_API_URL =
+  ((import.meta as any).env?.VITE_CORE_API_URL as string) || 'http://localhost:8001';
 
 export interface ApiResult {
   success: boolean;

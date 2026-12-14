@@ -1,5 +1,5 @@
-const API_BASE_URL = 'http://127.0.0.1:8001';
-
+const API_BASE_URL =
+  ((import.meta as any).env?.VITE_CORE_API_URL as string) || 'http://localhost:8001';
 export function getAuthToken(): string | null {
   return localStorage.getItem('campuscope_token');
 }

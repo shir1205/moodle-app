@@ -102,7 +102,9 @@ const handleLoginSubmit = async (e: React.FormEvent) => {
     setUnverifiedEmailForResend(null);
 
     try {
-      const response = await fetch('http://127.0.0.1:8001/login', {
+      const coreApiUrl =
+      ((import.meta as any).env?.VITE_CORE_API_URL as string) || 'http://localhost:8001';
+    const response = await fetch(`${coreApiUrl}/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
