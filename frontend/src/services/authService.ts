@@ -59,12 +59,8 @@ export class AuthService {
     if (!localStorage.getItem(StorageService.keys.AUDIT_LOGS)) {
       StorageService.set(StorageService.keys.AUDIT_LOGS, SEED_AUDIT_LOGS);
     }
-    if (!localStorage.getItem(StorageService.keys.CURRENT_USER)) {
-      // Default to student Dana Cohen for frictionless exploration
-      const users = StorageService.get<User[]>(StorageService.keys.USERS, SEED_USERS);
-      const defaultUser = users.find((u) => u.id === 'user-student-1') || users[0];
-      StorageService.set(StorageService.keys.CURRENT_USER, defaultUser);
-    }
+    // אין יותר כניסה אוטומטית למשתמשת הדמו "דנה כהן": משתמש שלא התחבר נשאר מנותק
+    // ורואה את עמוד הכניסה (רק משתמשים מהרשימה המאושרת נכנסים, עם טוקן מהשרת).
   }
 
   static getUsers(): User[] {
