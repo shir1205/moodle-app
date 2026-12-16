@@ -9,6 +9,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { CourseService } from '../services/courseService';
 import { AssignmentService } from '../services/assignmentService';
+import { downloadFile } from '../services/downloadFile';
 import { CountdownTimer } from '../components/common/CountdownTimer';
 import { Modal } from '../components/common/Modal';
 import { ROLES, ACADEMIC_THRESHOLDS } from '../config/constants';
@@ -343,9 +344,17 @@ export const AssignmentDetailPage: React.FC = () => {
                 <FileCheck className="w-6 h-6 text-emerald-600 shrink-0" />
                 <div>
                   <div className="text-xs font-bold text-slate-900 dark:text-white">
-                    <a href={studentSubmission.fileUrl} target="_blank" rel="noreferrer" className="underline">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadFile(studentSubmission.fileUrl, studentSubmission.fileName).catch((err) =>
+                          showToast(err?.message || 'ההורדה נכשלה', 'error')
+                        )
+                      }
+                      className="underline"
+                    >
                       {studentSubmission.fileName}
-                    </a>
+                    </button>
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
                     הוגש ב-{new Date(studentSubmission.submittedAt).toLocaleDateString('he-IL')} בשעה{' '}
@@ -495,9 +504,17 @@ export const AssignmentDetailPage: React.FC = () => {
                         <span>{sub.studentName}</span>
                       </td>
                       <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
-                        <a href={sub.fileUrl} target="_blank" rel="noreferrer" className="underline">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadFile(sub.fileUrl, sub.fileName).catch((err) =>
+                              showToast(err?.message || 'ההורדה נכשלה', 'error')
+                            )
+                          }
+                          className="underline"
+                        >
                           {sub.fileName}
-                        </a>
+                        </button>
                       </td>
                       <td className="py-3 px-3 text-slate-500 tabular-nums">
                         {new Date(sub.submittedAt).toLocaleString('he-IL')}
