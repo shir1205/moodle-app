@@ -125,11 +125,8 @@ def test_safe_generate_rate_limit_message():
 def test_chat_returns_rate_limit_message():
     with patch.object(ai_main, "ask_gemini", side_effect=FakeRateLimitError()):
         response = client.post("/api/ai/chat", json={"message": "מה זו רקורסיה?"})
-    assert response.status_code == 200
-    body = response.json()
-    assert body["fallback"] is True
-    assert body["fallback_reason"] == REASON_RATE_LIMIT
-    assert "יותר מדי בקשות" in body["answer"]
+    assert response.status_code == 503
+    assert "יותר מדי בקשות" in response.json()["detail"]
 
 
 def test_chat_normal_answer_is_not_fallback():
