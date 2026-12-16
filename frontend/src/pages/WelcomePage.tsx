@@ -32,7 +32,7 @@ import {
 import { ForgotPasswordModal } from '../components/auth/ForgotPasswordModal';
 
 export const WelcomePage: React.FC = () => {
-  const { currentUser, login, loginWithBackendUser, switchUser, refreshUsers } = useAuth();
+  const { currentUser, login, loginWithBackendUser, refreshUsers } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -138,7 +138,7 @@ const targetRoute = ROLE_LANDING_ROUTES[userRole] || '/courses';
       navigate(targetRoute);
     } catch {
       setLoginLoading(false);
-      setLoginError('שגיאת תקשורת מול השרת. ודאי ש-backend-core פועל על פורט 8001.');
+      setLoginError('שגיאת תקשורת מול השרת. אם זו הכניסה הראשונה היום, השרת עשוי להתעורר עד דקה – נסו שוב.');
     }
   };
 
@@ -231,35 +231,6 @@ const targetRoute = ROLE_LANDING_ROUTES[userRole] || '/courses';
     );
   };
 
-  const handleQuickLogin = (userId: string) => {
-    const user = AuthService.getUsers().find((u) => u.id === userId);
-    if (!user) {
-      switchUser(userId);
-      navigate('/courses');
-      return;
-    }
-
-    // First login (lecturer with twoFactorEnabled = false): show mandatory 2FA setup flow
-    if (user.role === ROLES.LECTURER && !user.twoFactorEnabled) {
-      AuthService.sendTwoFactorEmailCode(user.id);
-      navigate('/two-factor-setup', { state: { userId: user.id } });
-      return;
-    }
-
-    // Returning login (lecturer with twoFactorEnabled = true): prompt 6-digit TOTP
-    if (user.role === ROLES.LECTURER && user.twoFactorEnabled) {
-      AuthService.sendTwoFactorEmailCode(user.id);
-      setPendingUser(user);
-      setShow2FAPrompt(true);
-      return;
-    }
-
-    // Students, TA, Admin
-    switchUser(userId);
-    const targetRoute = ROLE_LANDING_ROUTES[user.role] || '/courses';
-    navigate(targetRoute);
-  };
-
   return (
     <div className="max-w-4xl mx-auto py-6 sm:py-10">
       {/* Hero Welcome Header */}
@@ -276,75 +247,6 @@ const targetRoute = ROLE_LANDING_ROUTES[userRole] || '/courses';
         </p>
       </div>
 
-
-      {/* Quick Test Demo Account Bar - exactly 4 cards with name and role only */}
-      <div className="mb-8 p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-        <div className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2.5 flex items-center justify-between">
-          <span>כניסה מהירה למשתמשי הדגמה (לבדיקה ללא צורך בהקלדה):</span>
-          <span className="text-[11px] font-normal text-indigo-600 dark:text-indigo-400">קליק אחד לכניסה</span>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-          <button
-            onClick={() => handleQuickLogin('user-student-1')}
-            className="flex items-center gap-2.5 p-2.5 rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/30 hover:bg-indigo-100/70 transition-colors text-start group"
-          >
-            <div className="w-8 h-8 rounded-full bg-indigo-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
-              דכ
-            </div>
-            <div className="truncate">
-              <div className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-indigo-600">
-                דנה כהן
-              </div>
-              <div className="text-[10px] text-slate-500">סטודנטית</div>
-            </div>
-          </button>
-
-          <button
-            onClick={() => handleQuickLogin('user-ta-1')}
-            className="flex items-center gap-2.5 p-2.5 rounded-xl border border-cyan-200 dark:border-cyan-900/60 bg-cyan-50/50 dark:bg-cyan-950/30 hover:bg-cyan-100/70 transition-colors text-start group"
-          >
-            <div className="w-8 h-8 rounded-full bg-cyan-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
-              אמ
-            </div>
-            <div className="truncate">
-              <div className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-cyan-600">
-                איתי המתרגל
-              </div>
-              <div className="text-[10px] text-slate-500">מתרגל (TA)</div>
-            </div>
-          </button>
-
-          <button
-            onClick={() => handleQuickLogin('user-lecturer-1')}
-            className="flex items-center gap-2.5 p-2.5 rounded-xl border border-teal-200 dark:border-teal-900/60 bg-teal-50/50 dark:bg-teal-950/30 hover:bg-teal-100/70 transition-colors text-start group"
-          >
-            <div className="w-8 h-8 rounded-full bg-teal-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
-              מל
-            </div>
-            <div className="truncate">
-              <div className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-teal-600">
-                ד"ר מיכל לוי
-              </div>
-              <div className="text-[10px] text-slate-500">מרצה</div>
-            </div>
-          </button>
-
-          <button
-            onClick={() => handleQuickLogin('user-admin-1')}
-            className="flex items-center gap-2.5 p-2.5 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/30 hover:bg-amber-100/70 transition-colors text-start group"
-          >
-            <div className="w-8 h-8 rounded-full bg-amber-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
-              יב
-            </div>
-            <div className="truncate">
-              <div className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-amber-600">
-                יוסי ברק
-              </div>
-              <div className="text-[10px] text-slate-500">מנהל מערכת (Admin)</div>
-            </div>
-          </button>
-        </div>
-      </div>
 
       {/* Main Authentication Card */}
       <div id="auth-card" className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden max-w-xl mx-auto scroll-mt-20">
@@ -375,7 +277,7 @@ const targetRoute = ROLE_LANDING_ROUTES[userRole] || '/courses';
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
             }`}
           >
-            הרשמת סטודנט חדש
+            הרשמה (משתמשים מאושרים)
           </button>
         </div>
 
@@ -385,7 +287,7 @@ const targetRoute = ROLE_LANDING_ROUTES[userRole] || '/courses';
             <form onSubmit={handleLoginSubmit} className="space-y-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                  כתובת דוא״ל מכללתית
+                  כתובת דוא״ל
                 </label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
@@ -395,7 +297,7 @@ const targetRoute = ROLE_LANDING_ROUTES[userRole] || '/courses';
                     required
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="dana@campus.ac.il"
+                    placeholder="name@college.ac.il"
                     className="w-full ps-9 pe-3 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
@@ -474,6 +376,10 @@ const targetRoute = ROLE_LANDING_ROUTES[userRole] || '/courses';
                 <span>התחברות</span>
                 <ArrowLeft className="w-4 h-4" />
               </button>
+
+              <p className="text-center text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                אין לך עדיין חשבון? ההרשמה פתוחה רק למי שהמוסד אישר מראש – בלשונית "הרשמה".
+              </p>
             </form>
           ) : (
             /* Registration Form */
@@ -539,6 +445,12 @@ const targetRoute = ROLE_LANDING_ROUTES[userRole] || '/courses';
              </div>
            ) : (
                 <>
+                  <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-900 dark:text-indigo-200 leading-relaxed">
+                    <strong>ההרשמה פתוחה רק למי שהמוסד אישר מראש.</strong>
+                    <br />
+                    התפקיד (סטודנט/ית או מרצה) והקורסים נקבעים אוטומטית לפי רשימת המוסד.
+                    לאחר ההרשמה יישלח מייל אימות – יש ללחוץ על הקישור לפני ההתחברות.
+                  </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                       שם מלא
@@ -558,7 +470,7 @@ const targetRoute = ROLE_LANDING_ROUTES[userRole] || '/courses';
 
                   <div>
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      כתובת דוא״ל מכללתית
+                      כתובת הדוא״ל שאושרה ע״י המוסד
                     </label>
                     <div className="relative">
                       <Mail className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
@@ -567,10 +479,13 @@ const targetRoute = ROLE_LANDING_ROUTES[userRole] || '/courses';
                         required
                         value={regEmail}
                         onChange={(e) => setRegEmail(e.target.value)}
-                        placeholder="israel@campus.ac.il"
+                        placeholder="name@college.ac.il"
                         className="w-full ps-9 pe-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      יש להירשם בדיוק עם הכתובת שמסרתם למזכירות.
+                    </p>
                   </div>
 
                   <div>
@@ -760,7 +675,7 @@ const targetRoute = ROLE_LANDING_ROUTES[userRole] || '/courses';
                     disabled={regLoading || !passCheck.isValid || !passwordsMatch}
                     className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-md shadow-indigo-600/20 transition-all flex items-center justify-center gap-2 text-sm mt-2 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    <span>{regLoading ? 'רושם את החשבון...' : 'הירשם למערכת כסטודנט'}</span>
+                    <span>{regLoading ? 'רושם את החשבון...' : 'הרשמה למערכת'}</span>
                     <ArrowLeft className="w-4 h-4" />
                   </button>
                 </>

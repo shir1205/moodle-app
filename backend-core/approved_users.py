@@ -19,6 +19,7 @@ APPROVED_ROLES = {"student", "lecturer", "admin"}
 REQUIRED_COLUMNS = ("email", "full_name", "role")
 MAX_ROWS = 2000
 NOT_APPROVED_MESSAGE = "כתובת הדוא״ל אינה ברשימת המשתמשים המורשים. פנו למזכירות המוסד."
+LOGIN_NOT_APPROVED_MESSAGE = "החשבון אינו מורשה עוד להיכנס למערכת. פנו למזכירות המוסד."
 LIST_UNAVAILABLE_MESSAGE = "לא ניתן לבדוק כרגע את רשימת המשתמשים המורשים. נסו שוב מאוחר יותר."
 
 

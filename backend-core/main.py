@@ -22,7 +22,13 @@ from notifications_router import router as notifications_router
 from assignment_notifications_router import router as assignment_notifications_router
 from analytics_router import router as analytics_router
 from admin_router import router as admin_router
-from approved_users import router as approved_users_router, approval_required, find_approved_user, NOT_APPROVED_MESSAGE
+from approved_users import (
+    router as approved_users_router,
+    approval_required,
+    find_approved_user,
+    NOT_APPROVED_MESSAGE,
+    LOGIN_NOT_APPROVED_MESSAGE,
+)
 from auth_middleware import JWT_ALGORITHM, JWT_SECRET, get_current_user
 from pydantic import BaseModel
 
@@ -283,7 +289,16 @@ def login(payload: LoginRequest):
 
         raise HTTPException(status_code=401, detail="אימייל או סיסמה שגויים")
 
-    # 4. הצלחת התחברות: איפוס מונה כישלונות ונעילה + הנפקת JWT
+    user_role = user_record.get("role", "student") if user_record else "student"
+
+    # 4. רשימה מאושרת: רק מי שמופיע ברשימה של המוסד נכנס (מנהלי מערכת פטורים,
+    #    כדי שאדמין לא יינעל מחוץ למערכת). מחיקה מהרשימה חוסמת גם משתמש קיים.
+    if approval_required() and user_role != "admin":
+        approved = find_approved_user(get_service_supabase() or supabase, email)
+        if not approved:
+            raise HTTPException(status_code=403, detail=LOGIN_NOT_APPROVED_MESSAGE)
+
+    # 5. הצלחת התחברות: איפוס מונה כישלונות ונעילה + הנפקת JWT
     if user_record:
         try:
             supabase.table("users").update(
@@ -292,7 +307,6 @@ def login(payload: LoginRequest):
         except Exception:
             pass
 
-    user_role = user_record.get("role", "student") if user_record else "student"
     full_name = user_record.get("full_name", "") if user_record else ""
     access_token = create_access_token(
         user_id=str(auth_res.user.id),
