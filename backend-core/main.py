@@ -548,6 +548,27 @@ def change_password(body: ChangePasswordRequest, current_user: dict = Depends(ge
     if not email:
         raise HTTPException(status_code=401, detail="טוקן אימות לא תקין")
 
+    # ספרינט 3: ניסיונות שגויים כאן נספרים באותו מונה של ההתחברות (failed_login_attempts),
+    # כדי שאי אפשר יהיה לנחש סיסמה דרך שינוי סיסמה ולעקוף את הנעילה.
+    now = datetime.now(timezone.utc)
+    user_record = None
+    try:
+        user_res = supabase.table("users").select("*").eq("email", email).execute()
+        user_record = user_res.data[0] if user_res.data else None
+    except Exception:
+        user_record = None
+    if not isinstance(user_record, dict):
+        user_record = None
+
+    if user_record and user_record.get("locked_until"):
+        locked_until = datetime.fromisoformat(str(user_record["locked_until"]).replace("Z", "+00:00"))
+        if locked_until > now:
+            remaining_minutes = max(1, int((locked_until - now).total_seconds() // 60) + 1)
+            raise HTTPException(
+                status_code=423,
+                detail=f"החשבון נעול זמנית עקב ריבוי ניסיונות כושלים. נסה שוב בעוד {remaining_minutes} דקות.",
+            )
+
     # אימות הסיסמה הנוכחית. מחזירים 400 ולא 401,
     # כדי שהממשק לא יחשוב שפג תוקף ההתחברות ויתנתק
     try:
@@ -558,7 +579,31 @@ def change_password(body: ChangePasswordRequest, current_user: dict = Depends(ge
         auth_res = None
 
     if not auth_res or not getattr(auth_res, "user", None):
+        if user_record:
+            attempts = (user_record.get("failed_login_attempts") or 0) + 1
+            update_data: dict = {"failed_login_attempts": attempts}
+            locked = attempts >= MAX_LOGIN_ATTEMPTS
+            if locked:
+                update_data["locked_until"] = (now + timedelta(minutes=LOCKOUT_MINUTES)).isoformat()
+            try:
+                supabase.table("users").update(update_data).eq("id", user_record["id"]).execute()
+            except Exception:
+                pass
+            if locked:
+                raise HTTPException(
+                    status_code=423,
+                    detail=f"הזנת סיסמה שגויה {MAX_LOGIN_ATTEMPTS} פעמים. החשבון ננעל ל-{LOCKOUT_MINUTES} דקות.",
+                )
         raise HTTPException(status_code=400, detail=WRONG_CURRENT_PASSWORD_MESSAGE)
+
+    # סיסמה נוכחית נכונה: איפוס מונה הכישלונות
+    if user_record and (user_record.get("failed_login_attempts") or user_record.get("locked_until")):
+        try:
+            supabase.table("users").update(
+                {"failed_login_attempts": 0, "locked_until": None}
+            ).eq("id", user_record["id"]).execute()
+        except Exception:
+            pass
 
     # עדכון הסיסמה (הלקוח מחובר עכשיו בשם המשתמש, אחרי האימות)
     try:
