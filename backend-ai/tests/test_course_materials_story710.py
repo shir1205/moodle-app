@@ -61,13 +61,15 @@ def test_no_course_selected_has_no_notice(monkeypatch):
     assert data["no_materials"] is False
 
 
-def test_no_materials_notice_kept_even_when_ai_is_down(monkeypatch):
+def test_no_materials_error_is_clean_503_when_ai_is_down(monkeypatch):
     monkeypatch.setattr(main, "get_course_materials", lambda cid: [])
     with patch.object(main, "ask_gemini", side_effect=RuntimeError("503 UNAVAILABLE")):
         response = client.post("/api/ai/chat", json={"message": "שאלה", "course_id": "c-1"})
-    assert response.status_code == 200
-    assert response.json()["fallback"] is True
-    assert response.json()["reply"].startswith(NO_MATERIALS_NOTICE)
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail.strip() != ""
+    assert "דוגמה 1" not in detail
+    assert "התקבלה שאלתך" not in detail
 
 
 def test_reads_course_materials_table_by_course_id(monkeypatch):

@@ -75,9 +75,12 @@ def test_admin_can_view_any_conversation():
     assert client.get(f"/api/ai/conversations/{conv_id}").status_code == 200
 
 
-def test_chat_without_ai_key_returns_fallback_not_500():
-    """בלי מפתח של ג'מיני הצ'אט מחזיר תשובת גיבוי ולא שגיאת שרת (סיפור 45)."""
+def test_chat_without_ai_key_returns_clean_503_not_500():
+    """בלי מפתח של ג'מיני הצ'אט מחזיר הודעת שגיאה נקייה (503) ולא שגיאת שרת או תשובת דמו (סיפור 45, 3.1)."""
     with patch.dict("os.environ", {"GOOGLE_AI_API_KEY": ""}):
         response = client.post("/api/ai/chat", json={"message": "שאלה"})
-    assert response.status_code == 200
-    assert response.json()["fallback"] is True
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail.strip() != ""
+    assert "דוגמה 1" not in detail
+    assert "התקבלה שאלתך" not in detail
