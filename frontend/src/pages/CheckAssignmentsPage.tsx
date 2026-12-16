@@ -10,6 +10,7 @@ import { CourseService } from '../services/courseService';
 import { AssignmentService } from '../services/assignmentService';
 import { Assignment, Course, Submission, RubricCriterion } from '../types';
 import { fetchCourseStudents } from '../services/coursesApi';
+import { downloadFile } from '../services/downloadFile';
 import { Modal } from '../components/common/Modal';
 import {
   FileCheck,
@@ -531,7 +532,9 @@ export const CheckAssignmentsPage: React.FC = () => {
                       <td className="py-3 px-3">
                         <button
                           onClick={() =>
-                            showToast(`הורדת קובץ הפתרון "${sub.fileName}" החלה`, 'info')
+                            downloadFile(sub.fileUrl, sub.fileName).catch((err) =>
+                              showToast(err?.message || 'ההורדה נכשלה', 'error')
+                            )
                           }
                           className="inline-flex items-center gap-1.5 text-indigo-600 dark:text-indigo-400 hover:underline font-mono text-[11px]"
                           title="הורד קובץ פתרון"
@@ -612,14 +615,17 @@ export const CheckAssignmentsPage: React.FC = () => {
                   {gradingSub?.fileName}
                 </span>
                 {gradingSub?.fileUrl && gradingSub.fileUrl !== '#' && (
-                  <a
-                    href={gradingSub.fileUrl}
-                    target="_blank"
-                    rel="noreferrer"
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadFile(gradingSub.fileUrl, gradingSub.fileName).catch((err) =>
+                        showToast(err?.message || 'ההורדה נכשלה', 'error')
+                      )
+                    }
                     className="text-indigo-600 underline text-[11px]"
                   >
                     הורדת ההגשה
-                  </a>
+                  </button>
                 )}
               </div>
               <div className="text-slate-500">

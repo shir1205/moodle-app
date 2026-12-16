@@ -8,6 +8,7 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { CourseService } from '../services/courseService';
+import { downloadFile } from '../services/downloadFile';
 import { AssignmentService } from '../services/assignmentService';
 import { Modal } from '../components/common/Modal';
 import { EmptyState } from '../components/common/EmptyState';
@@ -523,15 +524,17 @@ export const CourseDetailPage: React.FC = () => {
                                       </button>
                                     </>
                                   )}
-                                  <a
-                                    href={mat.fileUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    download={mat.fileName}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      downloadFile(mat.fileUrl, mat.fileName).catch((err) =>
+                                        showToast(err?.message || 'ההורדה נכשלה', 'error')
+                                      )
+                                    }
                                     className="p-1.5 text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
                                   >
                                     הורדה
-                                  </a>
+                                  </button>
                                 </div>
                               </div>
                             );
