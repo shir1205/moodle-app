@@ -212,23 +212,16 @@ def ai_chat(req: ChatRequest, current_user: dict = Depends(get_current_user)):
         f"שאלה חדשה של הסטודנט: {incoming_message}"
     )
 
-    is_fallback = False
-    fallback_reason = None
     try:
         raw_text = ask_gemini(prompt)
         if not raw_text:
             raise RuntimeError("Empty response from Gemini")
     except Exception as error:
-        # Fallback במקרה של עומס, חריגה מזמן התגובה או מ-Rate Limit (סיפורים 45, 79)
-        is_fallback = True
         fallback_reason = classify_error(error)
-        logger.warning("Chat fallback (%s): %s", fallback_reason, error)
-        raw_text = (
-            f"התקבלה שאלתך: \"{incoming_message}\".\n"
-            f"{FALLBACK_NOTICES[fallback_reason]} "
-            "בינתיים מוצגת תשובת גיבוי לימודית (הקשר השיחה וחומרי הקורס נשמרים כרגיל).\n"
-            "- דוגמה 1: פירוק המושג המרכזי לשלבים פשוטים והגדרות בסיסיות.\n"
-            "- דוגמה 2: יישום הרעיון על קלט קטן וברור לפני בדיקת מקרי קצה."
+        logger.warning("Chat unavailable (%s): %s", fallback_reason, error)
+        raise HTTPException(
+            status_code=503,
+            detail=FALLBACK_NOTICES[fallback_reason].strip(),
         )
 
     # סיפור 7.10: כשאין חומרים לקורס העוזר אומר זאת במפורש
@@ -256,8 +249,8 @@ def ai_chat(req: ChatRequest, current_user: dict = Depends(get_current_user)):
         answer=raw_text,
         reply=raw_text,
         examples=examples,
-        fallback=is_fallback,
-        fallback_reason=fallback_reason,
+        ffallback=False,
+        fallback_reason=None,
         materials_used=materials_count,
         no_materials=no_materials,
     )
