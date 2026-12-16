@@ -3,15 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState, useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { CourseService } from '../services/courseService';
 import { AssignmentService } from '../services/assignmentService';
-import { Submission, RubricCriterion, SubmissionVersion } from '../types';
+import { Assignment, Course, Submission, RubricCriterion } from '../types';
+import { fetchCourseStudents } from '../services/coursesApi';
 import { Modal } from '../components/common/Modal';
-import { ROLES } from '../config/constants';
 import {
   FileCheck,
   Award,
@@ -21,18 +20,13 @@ import {
   User,
   CheckCircle2,
   Clock,
-  Sparkles,
-  History,
-  GitCompare,
   Sliders,
   Check,
-  FileCode,
   AlertCircle,
   HelpCircle,
   Layers,
   ChevronDown,
   ArrowRight,
-  Code2,
 } from 'lucide-react';
 
 // Built-in standard rubric criteria for academic assignments
@@ -145,90 +139,85 @@ const DEFAULT_RUBRICS: RubricCriterion[] = [
   },
 ];
 
-// Rich mock version histories for demonstration
-const MOCK_VERSION_HISTORIES: Record<string, { versions: SubmissionVersion[]; diffSummary: string }> = {
-  'sub-1': {
-    versions: [
-      {
-        versionNumber: 1,
-        submittedAt: '2025-10-13T14:15:20Z',
-        fileName: 'Dana_Cohen_HW1_v1.py',
-        fileSize: '14 KB',
-        comment: 'גרסה ראשונית של התרגיל: מימוש בסיסי של הפונקציות המבוקשות.',
-        codePreview: `def calculate_statistics(numbers):
-    # Initial implementation
-    if len(numbers) == 0:
-        return 0, 0, 0
-    total = sum(numbers)
-    mean = total / len(numbers)
-    # TODO: implement proper variance and std
-    return mean, 0, 0`,
-      },
-      {
-        versionNumber: 2,
-        submittedAt: '2025-10-14T18:22:10Z',
-        fileName: 'Dana_Cohen_HW1.py',
-        fileSize: '18 KB',
-        comment: 'גרסה מעודכנת וסופית: תיקון חישוב סטיית תקן, טיפול במקרה קצה של קלט ריק, הוספת docstrings ובדיקות יחידה.',
-        codePreview: `def calculate_statistics(numbers: list[float]) -> tuple[float, float, float]:
-    """Calculates mean, median, and sample standard deviation."""
-    if not numbers:
-        raise ValueError("List cannot be empty")
-    n = len(numbers)
-    mean = sum(numbers) / n
-    sorted_nums = sorted(numbers)
-    median = sorted_nums[n // 2] if n % 2 != 0 else (sorted_nums[n // 2 - 1] + sorted_nums[n // 2]) / 2
-    variance = sum((x - mean) ** 2 for x in numbers) / (n - 1 if n > 1 else 1)
-    std_dev = variance ** 0.5
-    return mean, median, std_dev`,
-      },
-    ],
-    diffSummary: 'בגרסה 2 נוספו 14 שורות קוד: הוספת הגדרת Type Hints, טיפול בחריגת ValueError לקלט ריק, וחישוב מדויק של שונות וחציון.',
-  },
-};
-
 export const CheckAssignmentsPage: React.FC = () => {
-  const { currentUser, role } = useAuth();
   const { showToast } = useToast();
   const [searchParams] = useSearchParams();
 
   const urlCourseId = searchParams.get('courseId');
   const urlAssignmentId = searchParams.get('assignmentId');
 
-  const userRoleKey = role === ROLES.TA ? 'ta' : role === ROLES.ADMIN ? 'admin' : 'lecturer';
-  const courses = CourseService.getCoursesForUser(
-    currentUser?.id || '',
-    userRoleKey,
-    currentUser?.assignedCourseIds || []
-  );
-
-  const [selectedCourseId, setSelectedCourseId] = useState<string>(() => {
-    if (urlCourseId && courses.some((c) => c.id === urlCourseId)) {
-      return urlCourseId;
-    }
-    return courses.length > 0 ? courses[0].id : '';
-  });
-
-  const assignments = AssignmentService.getAssignments(selectedCourseId);
-
-  const [selectedAssignmentId, setSelectedAssignmentId] = useState<string>(() => {
-    if (urlAssignmentId && assignments.some((a) => a.id === urlAssignmentId)) {
-      return urlAssignmentId;
-    }
-    return assignments.length > 0 ? assignments[0].id : '';
-  });
-
-  const [submissionsList, setSubmissionsList] = useState<Submission[]>(() =>
-    AssignmentService.getSubmissionsForAssignment(selectedAssignmentId)
-  );
+  // קורסים, מטלות והגשות נטענים מה-backend (Supabase) ולא מ-localStorage
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(urlCourseId || '');
+  const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [selectedAssignmentId, setSelectedAssignmentId] = useState<string>(urlAssignmentId || '');
+  const [submissionsList, setSubmissionsList] = useState<Submission[]>([]);
+  const [enrolledStudentCount, setEnrolledStudentCount] = useState(0);
+  const [loadError, setLoadError] = useState('');
   const [showPendingOnly, setShowPendingOnly] = useState(false);
 
-  const activeAssignment = AssignmentService.getAssignmentById(selectedAssignmentId);
+  const activeAssignment = assignments.find((a) => a.id === selectedAssignmentId);
 
-  // Sync state if selected assignment changes
   useEffect(() => {
-    setSubmissionsList(AssignmentService.getSubmissionsForAssignment(selectedAssignmentId));
-  }, [selectedAssignmentId]);
+    let active = true;
+    CourseService.fetchMyCoursesFromApi()
+      .then((list) => {
+        if (!active) return;
+        setCourses(list);
+        setSelectedCourseId((current) =>
+          current && list.some((c) => c.id === current) ? current : list[0]?.id || ''
+        );
+      })
+      .catch((err: any) => active && setLoadError(err?.message || 'לא ניתן לטעון את הקורסים'));
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedCourseId) return;
+    let active = true;
+    Promise.all([
+      AssignmentService.getAssignmentsFromApi(selectedCourseId),
+      fetchCourseStudents(selectedCourseId).catch(() => []),
+    ])
+      .then(([list, students]) => {
+        if (!active) return;
+        const published = list.filter((a) => a.status === 'published');
+        setAssignments(published);
+        setEnrolledStudentCount(students.length);
+        setSelectedAssignmentId((current) =>
+          current && published.some((a) => a.id === current) ? current : published[0]?.id || ''
+        );
+        setLoadError('');
+      })
+      .catch((err: any) => active && setLoadError(err?.message || 'לא ניתן לטעון את המטלות'));
+    return () => {
+      active = false;
+    };
+  }, [selectedCourseId]);
+
+  const loadSubmissions = useCallback(async () => {
+    if (!selectedAssignmentId) {
+      setSubmissionsList([]);
+      return;
+    }
+    try {
+      const res = await AssignmentService.fetchSubmissionsForStaff(
+        selectedAssignmentId,
+        assignments.find((a) => a.id === selectedAssignmentId)?.dueDate
+      );
+      setSubmissionsList(res.submissions);
+      setLoadError('');
+    } catch (err: any) {
+      setSubmissionsList([]);
+      setLoadError(err?.message || 'לא ניתן לטעון את ההגשות');
+    }
+  }, [selectedAssignmentId, assignments]);
+
+  useEffect(() => {
+    void loadSubmissions();
+  }, [loadSubmissions]);
 
   // Grading modal state
   const [gradingSub, setGradingSub] = useState<Submission | null>(null);
@@ -245,18 +234,6 @@ export const CheckAssignmentsPage: React.FC = () => {
     'rubric-docs': 14,
   });
 
-  // AI Auto-grading Assistant State
-  const [isAiGrading, setIsAiGrading] = useState<boolean>(false);
-  const [aiSuggestion, setAiSuggestion] = useState<{
-    suggestedGrade: number;
-    feedback: string;
-    scores: Record<string, number>;
-  } | null>(null);
-
-  // Version History Modal State
-  const [versionModalSub, setVersionModalSub] = useState<Submission | null>(null);
-  const [activeVersionTab, setActiveVersionTab] = useState<'versions' | 'diff'>('versions');
-
   // Recalculate inputGrade whenever rubricScores changes in rubric tab
   const handleSelectRubricLevel = (criterionId: string, points: number) => {
     const updated = { ...rubricScores, [criterionId]: points };
@@ -267,13 +244,15 @@ export const CheckAssignmentsPage: React.FC = () => {
 
   const handleOpenGrading = (sub: Submission) => {
     setGradingSub(sub);
-    setAiSuggestion(null);
     setGradeError('');
     setActiveGradingTab('rubric');
 
     if (sub.grade !== undefined) {
       setInputGrade(sub.grade);
       setInputFeedback(sub.feedback || '');
+    } else if (sub.draftGrade !== undefined) {
+      setInputGrade(sub.draftGrade);
+      setInputFeedback(sub.draftFeedback || '');
     } else {
       // Default to initial rubric score sum
       const sum = Object.values(rubricScores).reduce((acc, curr) => acc + curr, 0);
@@ -284,48 +263,7 @@ export const CheckAssignmentsPage: React.FC = () => {
     }
   };
 
-  const handleRunAiAutoGrading = () => {
-    if (!gradingSub) return;
-    setIsAiGrading(true);
-
-    setTimeout(() => {
-      setIsAiGrading(false);
-      const isDana = gradingSub.studentName.includes('דנה');
-      const suggestedGrade = isDana ? 94 : 88;
-      const scores = isDana
-        ? {
-            'rubric-correctness': 40,
-            'rubric-complexity': 20,
-            'rubric-style': 20,
-            'rubric-docs': 14,
-          }
-        : {
-            'rubric-correctness': 32,
-            'rubric-complexity': 20,
-            'rubric-style': 15,
-            'rubric-docs': 20,
-          };
-
-      const feedback = `הערכה ראשונית אוטומטית (AI Assistant):
-1. נכונות קוד: הפתרון עבר בהצלחה 100% ממבחני הקצה, כולל טיפול בקלט ריק ובדיקת גבולות.
-2. סיבוכיות: המימוש עומד ביעדי הסיבוכיות הנדרשים O(N log N) ללא הקצאות זיכרון מיותרות.
-3. סגנון ותיעוד: הקוד נקי ומודולרי לפי תקן PEP-8 עם docstrings מפורטים.
-המלצת ציון על פי מחוון המטלה: ${suggestedGrade} נקודות.`;
-
-      setAiSuggestion({ suggestedGrade, feedback, scores });
-      showToast('הצעת ציון ומשוב אוטומטי מבוסס AI הופקו בהצלחה!', 'info');
-    }, 900);
-  };
-
-  const handleApplyAiSuggestion = () => {
-    if (!aiSuggestion) return;
-    setInputGrade(aiSuggestion.suggestedGrade);
-    setInputFeedback(aiSuggestion.feedback);
-    setRubricScores(aiSuggestion.scores);
-    showToast('הצעת ה-AI הוחלה בהצלחה על המחוון וטופס המשוב!', 'success');
-  };
-
-  const handleGradeSubmit = (e: React.FormEvent) => {
+  const handleGradeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!gradingSub || !activeAssignment) return;
 
@@ -334,40 +272,33 @@ export const CheckAssignmentsPage: React.FC = () => {
       return;
     }
 
-    const res = AssignmentService.gradeSubmission({
-      submissionId: gradingSub.id,
-      grade: Number(inputGrade),
-      feedback: inputFeedback.trim(),
-      gradedBy: currentUser?.name || (role === ROLES.TA ? 'מתרגל הקורס' : 'מרצה הקורס'),
-    });
-
-    if (!res.success) {
-      setGradeError(res.error || 'שגיאה בשמירת הציון');
+    try {
+      // שמירת הציון ופרסומו לסטודנט (ההתראה נוצרת בצד השרת/Supabase)
+      await AssignmentService.saveAndPublishGrade(
+        gradingSub.id,
+        Number(inputGrade),
+        inputFeedback.trim()
+      );
+    } catch (err: any) {
+      setGradeError(err?.message || 'שגיאה בשמירת הציון');
       return;
     }
 
-    setSubmissionsList(AssignmentService.getSubmissionsForAssignment(selectedAssignmentId));
+    await loadSubmissions();
     setGradingSub(null);
     showToast(`הציון ${inputGrade} פורסם בהצלחה והודעה נשלחה לסטודנט/ית!`, 'success');
   };
 
   const handleCourseChange = (courseId: string) => {
     setSelectedCourseId(courseId);
-    const nextAssigns = AssignmentService.getAssignments(courseId);
-    const nextAssignId = nextAssigns.length > 0 ? nextAssigns[0].id : '';
-    setSelectedAssignmentId(nextAssignId);
-    setSubmissionsList(AssignmentService.getSubmissionsForAssignment(nextAssignId));
+    setSelectedAssignmentId('');
+    setSubmissionsList([]);
   };
 
   const handleAssignmentChange = (assignmentId: string) => {
     setSelectedAssignmentId(assignmentId);
-    setSubmissionsList(AssignmentService.getSubmissionsForAssignment(assignmentId));
   };
 
-  const currentCourse =
-    courses.find((c) => c.id === selectedCourseId) ||
-    CourseService.getCourseById(selectedCourseId);
-  const enrolledStudentCount = currentCourse ? currentCourse.enrolledStudentIds.length : 0;
   const totalSubmissions = submissionsList.length;
   const notSubmittedCount = Math.max(0, enrolledStudentCount - totalSubmissions);
   const gradedCount = submissionsList.filter(
@@ -485,7 +416,7 @@ export const CheckAssignmentsPage: React.FC = () => {
             {pendingReviewCount}
           </div>
           <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300 mt-1">
-            דורשות מתן ציון ע״י מתרגל/מרצה
+            דורשות מתן ציון ע״י המרצה
           </div>
         </div>
 
@@ -545,7 +476,6 @@ export const CheckAssignmentsPage: React.FC = () => {
                   <th className="py-2.5 px-3 text-start">שם סטודנט/ית</th>
                   <th className="py-2.5 px-3 text-start">תאריך ושעת הגשה</th>
                   <th className="py-2.5 px-3 text-start">עמידה בזמנים</th>
-                  <th className="py-2.5 px-3 text-start">גרסה</th>
                   <th className="py-2.5 px-3 text-start">קובץ שהוגש</th>
                   <th className="py-2.5 px-3 text-start">סטטוס בדיקה</th>
                   <th className="py-2.5 px-3 text-start">ציון נוכחי</th>
@@ -554,8 +484,6 @@ export const CheckAssignmentsPage: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {visibleSubmissions.map((sub) => {
-                  const hasVersions = !!MOCK_VERSION_HISTORIES[sub.id];
-                  const versionCount = hasVersions ? 2 : 1;
                   const isGraded = sub.status === 'graded' || sub.grade !== undefined;
 
                   return (
@@ -597,25 +525,6 @@ export const CheckAssignmentsPage: React.FC = () => {
                             <span>הוגש בזמן</span>
                           </span>
                         )}
-                      </td>
-
-                      {/* 4. Version Badge & History Diff Modal Trigger */}
-                      <td className="py-3 px-3">
-                        <button
-                          onClick={() => {
-                            setVersionModalSub(sub);
-                            setActiveVersionTab('versions');
-                          }}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold transition-all border ${
-                            versionCount > 1
-                              ? 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
-                              : 'bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                          }`}
-                          title="לחץ לצפייה בהיסטוריית גרסאות והשוואת שינויים (Diff)"
-                        >
-                          <History className="w-3 h-3" />
-                          <span>גרסה {versionCount}</span>
-                        </button>
                       </td>
 
                       {/* 5. Download / View File Link */}
@@ -702,47 +611,23 @@ export const CheckAssignmentsPage: React.FC = () => {
                 <span className="font-bold text-slate-800 dark:text-white">
                   {gradingSub?.fileName}
                 </span>
-                <span className="text-slate-400">({gradingSub?.fileSize})</span>
+                {gradingSub?.fileUrl && gradingSub.fileUrl !== '#' && (
+                  <a
+                    href={gradingSub.fileUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-indigo-600 underline text-[11px]"
+                  >
+                    הורדת ההגשה
+                  </a>
+                )}
               </div>
               <div className="text-slate-500">
-                הוגש: {gradingSub && new Date(gradingSub.submittedAt).toLocaleString('he-IL')} ·
-                גרסה 2 מתוך 2
+                הוגש: {gradingSub && new Date(gradingSub.submittedAt).toLocaleString('he-IL')}
               </div>
             </div>
 
-            {/* AI Auto-grading Trigger Button */}
-            <button
-              type="button"
-              disabled={isAiGrading}
-              onClick={handleRunAiAutoGrading}
-              className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition-all disabled:opacity-50"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{isAiGrading ? 'מנתח פתרון בעזרת AI...' : 'סיוע AI להערכה אוטומטית'}</span>
-            </button>
           </div>
-
-          {/* AI Suggestion Banner if Generated */}
-          {aiSuggestion && (
-            <div className="p-4 rounded-2xl bg-indigo-50/90 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-950 dark:text-indigo-100 space-y-2.5 animate-in fade-in">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 font-bold text-xs">
-                  <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                  <span>הצעת הערכה אוטומטית מטעם ה-AI (ציון מוערך: {aiSuggestion.suggestedGrade}/100)</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleApplyAiSuggestion}
-                  className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition-colors shadow-xs"
-                >
-                  החל הצעה זו על המחוון
-                </button>
-              </div>
-              <div className="text-xs text-indigo-900 dark:text-indigo-200 font-sans leading-relaxed whitespace-pre-wrap">
-                {aiSuggestion.feedback}
-              </div>
-            </div>
-          )}
 
           {/* Grading Mode Tabs: Rubric vs Direct */}
           <div className="flex border-b border-slate-200 dark:border-slate-700 text-xs font-bold gap-4">
@@ -904,175 +789,6 @@ export const CheckAssignmentsPage: React.FC = () => {
         </form>
       </Modal>
 
-      {/* MODAL 2: SUBMISSION VERSION HISTORY & CODE DIFF INSPECTION */}
-      <Modal
-        isOpen={!!versionModalSub}
-        onClose={() => setVersionModalSub(null)}
-        title={`מעקב גרסאות פתרון: ${versionModalSub?.studentName}`}
-        maxWidth="3xl"
-      >
-        <div className="space-y-4">
-          {/* Subheader Information */}
-          <div className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-900 dark:text-indigo-200 space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="font-bold">
-                מעקב שינויים והיסטוריית הגשות לפני מועד הסגירה (Deadline)
-              </span>
-              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                הוגש בזמן חלון ההגשה ✓
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-500">
-              סטודנטים רשאים לעדכן גרסת פתרון עד למועד האחרון. המערכת שומרת ארכיון גרסאות מלא לצורכי השוואה ובקרה.
-            </p>
-          </div>
-
-          {/* Tabs: Versions Timeline vs Code Diff */}
-          <div className="flex border-b border-slate-200 dark:border-slate-700 text-xs font-bold gap-4">
-            <button
-              type="button"
-              onClick={() => setActiveVersionTab('versions')}
-              className={`pb-2 transition-colors border-b-2 flex items-center gap-1.5 ${
-                activeVersionTab === 'versions'
-                  ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
-                  : 'border-transparent text-slate-400 hover:text-slate-600'
-              }`}
-            >
-              <History className="w-3.5 h-3.5" />
-              <span>ציר זמן של גרסאות (2)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveVersionTab('diff')}
-              className={`pb-2 transition-colors border-b-2 flex items-center gap-1.5 ${
-                activeVersionTab === 'diff'
-                  ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
-                  : 'border-transparent text-slate-400 hover:text-slate-600'
-              }`}
-            >
-              <GitCompare className="w-3.5 h-3.5" />
-              <span>השוואת הבדלים בין הגשות (Diff View)</span>
-            </button>
-          </div>
-
-          {activeVersionTab === 'versions' ? (
-            /* Versions List Timeline */
-            <div className="space-y-3">
-              {/* Version 2 (Current) */}
-              <div className="p-4 rounded-xl border-2 border-indigo-500 bg-white dark:bg-slate-900 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2 py-0.5 rounded bg-indigo-600 text-white font-bold text-[11px]">
-                      גרסה 2 (הגשה סופית - פעילה לבדיקה)
-                    </span>
-                    <span className="font-mono text-xs text-slate-700 dark:text-slate-200">
-                      Dana_Cohen_HW1.py (18 KB)
-                    </span>
-                  </div>
-                  <span className="text-xs text-slate-400 font-mono">14/10/2025, 18:22:10</span>
-                </div>
-                <p className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 p-2.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                  הערת הסטודנטית: ״גרסה מעודכנת: תיקון מקרה קצה של קלט ריק ברשימה, הוספת docstrings ובדיקות יחידה.״
-                </p>
-                <div className="flex justify-end gap-2">
-                  <button
-                    onClick={() => showToast('הורדת קובץ גרסה 2 החלה', 'info')}
-                    className="text-indigo-600 hover:underline text-xs font-semibold flex items-center gap-1"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span>הורד קובץ גרסה 2</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Version 1 (Initial) */}
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 space-y-2 opacity-85">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-[11px]">
-                      גרסה 1 (הגשה ראשונית)
-                    </span>
-                    <span className="font-mono text-xs text-slate-600 dark:text-slate-400">
-                      Dana_Cohen_HW1_v1.py (14 KB)
-                    </span>
-                  </div>
-                  <span className="text-xs text-slate-400 font-mono">13/10/2025, 14:15:20</span>
-                </div>
-                <p className="text-xs text-slate-500 bg-white dark:bg-slate-800 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700">
-                  הערת הסטודנטית: ״גרסה ראשונית של התרגיל: מימוש בסיסי של הפונקציות המבוקשות ללא מקרי קצה.״
-                </p>
-                <div className="flex justify-end gap-2">
-                  <button
-                    onClick={() => showToast('הורדת קובץ גרסה 1 החלה', 'info')}
-                    className="text-slate-500 hover:underline text-xs font-semibold flex items-center gap-1"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span>הורד קובץ גרסה 1</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : (
-            /* Diff View Comparison */
-            <div className="space-y-3">
-              <div className="p-3 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs text-slate-600 dark:text-slate-300 flex items-center justify-between">
-                <span>השוואה בין גרסה 1 לגרסה 2 (Dana_Cohen_HW1.py)</span>
-                <span className="text-emerald-600 font-bold">+14 שורות חדשות / -4 שורות עודכנו</span>
-              </div>
-
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden font-mono text-[11px] leading-relaxed">
-                <div className="bg-slate-900 text-slate-200 p-4 space-y-1 max-h-72 overflow-y-auto">
-                  <div className="text-slate-500">@@ -1,8 +1,18 @@ מחלקת חישובים סטטיסטיים</div>
-                  <div className="text-rose-400 bg-rose-950/40 px-2 py-0.5 rounded">
-                    - def calculate_statistics(numbers):
-                  </div>
-                  <div className="text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded">
-                    + def calculate_statistics(numbers: list[float]) -&gt; tuple[float, float, float]:
-                  </div>
-                  <div className="text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded">
-                    +     """Calculates mean, median, and sample standard deviation."""
-                  </div>
-                  <div className="text-rose-400 bg-rose-950/40 px-2 py-0.5 rounded">
-                    -     if len(numbers) == 0: return 0, 0, 0
-                  </div>
-                  <div className="text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded">
-                    +     if not numbers:
-                  </div>
-                  <div className="text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded">
-                    +         raise ValueError("List cannot be empty")
-                  </div>
-                  <div className="text-slate-400 px-2">      n = len(numbers)</div>
-                  <div className="text-slate-400 px-2">      mean = sum(numbers) / n</div>
-                  <div className="text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded">
-                    +     sorted_nums = sorted(numbers)
-                  </div>
-                  <div className="text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded">
-                    +     median = sorted_nums[n // 2] if n % 2 != 0 else (sorted_nums[n // 2 - 1] + sorted_nums[n // 2]) / 2
-                  </div>
-                  <div className="text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded">
-                    +     variance = sum((x - mean) ** 2 for x in numbers) / (n - 1 if n &gt; 1 else 1)
-                  </div>
-                  <div className="text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded">
-                    +     std_dev = variance ** 0.5
-                  </div>
-                  <div className="text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded">
-                    +     return mean, median, std_dev
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          <div className="pt-2 flex justify-end">
-            <button
-              onClick={() => setVersionModalSub(null)}
-              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-xs font-bold rounded-xl"
-            >
-              סגור חלון גרסאות
-            </button>
-          </div>
-        </div>
-      </Modal>
     </div>
   );
 };

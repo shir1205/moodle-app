@@ -77,6 +77,10 @@ export interface Assignment {
   allowedFormats: string[];
   status: 'published' | 'draft';
   createdAt: string;
+  /** שדות שמגיעים מה-API (backend-courses) */
+  submissionCount?: number;
+  mySubmission?: { id: string; file_name: string; submitted_at: string | null } | null;
+  myGrade?: number | null;
 }
 
 export type SubmissionState = 'not_submitted' | 'submitted' | 'late' | 'graded';
@@ -125,6 +129,9 @@ export interface Submission {
   codeSnippet?: string;
   aiSuggestedGrade?: number;
   aiSuggestedFeedback?: string;
+  /** טיוטת ציון שנשמרה אך טרם פורסמה (backend-courses) */
+  draftGrade?: number;
+  draftFeedback?: string;
 }
 
 export type NotificationType =

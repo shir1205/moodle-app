@@ -39,7 +39,7 @@ export async function createUnit(
 
 // --- Story 20: Course Materials ---
 export async function fetchMaterials(courseId: string) {
-  const res = await fetch(`${API_BASE}/api/courses/${courseId}/materials`);
+  const res = await authFetch(`${API_BASE}/api/courses/${encodeURIComponent(courseId)}/materials`);
   return handleResponse<any[]>(res);
 }
 
@@ -237,6 +237,7 @@ export interface RealCourse {
   semester: string;
   description?: string;
   department?: string;
+  lecturer_name?: string;
 }
 
 export async function fetchMyCourses(signal?: AbortSignal): Promise<RealCourse[]> {
@@ -245,7 +246,7 @@ export async function fetchMyCourses(signal?: AbortSignal): Promise<RealCourse[]
 }
 
 export async function createRealCourse(payload: {
-  institution_id: string;
+  institution_id?: string;
   code: string;
   title: string;
   semester: string;
@@ -260,12 +261,16 @@ export async function createRealCourse(payload: {
   return handleResponse<RealCourse>(res);
 }
 
-export async function enrollStudentInCourse(courseId: string, userId: string): Promise<any> {
+export async function enrollStudentInCourse(
+  courseId: string,
+  userId?: string,
+  email?: string
+): Promise<any> {
   const res = await authFetch(
     `${API_BASE}/api/courses/${encodeURIComponent(courseId)}/enrollments`,
     {
       method: 'POST',
-      body: JSON.stringify({ user_id: userId, role: 'student' }),
+      body: JSON.stringify({ user_id: userId, email, role: 'student' }),
     }
   );
   return handleResponse(res);
@@ -274,6 +279,79 @@ export async function enrollStudentInCourse(courseId: string, userId: string): P
 export async function unenrollStudentFromCourse(courseId: string, studentUserId: string): Promise<void> {
   const res = await authFetch(
     `${API_BASE}/api/courses/${encodeURIComponent(courseId)}/enrollments/${encodeURIComponent(studentUserId)}`,
+    { method: 'DELETE' }
+  );
+  if (!res.ok) await handleResponse(res);
+}
+
+// --- Course edit / students / single assignment (Team 2 main-route sync) ---
+export async function updateRealCourse(
+  courseId: string,
+  changes: {
+    title?: string;
+    code?: string;
+    semester?: string;
+    description?: string;
+    department?: string;
+    lecturer_id?: string;
+  }
+): Promise<RealCourse> {
+  const res = await authFetch(`${API_BASE}/api/courses/${encodeURIComponent(courseId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(changes),
+  });
+  return handleResponse<RealCourse>(res);
+}
+
+export interface CourseStudent {
+  id: string;
+  email: string;
+  full_name: string;
+}
+
+export async function fetchCourseStudents(
+  courseId: string,
+  signal?: AbortSignal
+): Promise<CourseStudent[]> {
+  const res = await authFetch(
+    `${API_BASE}/api/courses/${encodeURIComponent(courseId)}/students`,
+    { signal }
+  );
+  return handleResponse<CourseStudent[]>(res);
+}
+
+export async function fetchAssignmentById(
+  assignmentId: string,
+  signal?: AbortSignal
+): Promise<any> {
+  const res = await authFetch(
+    `${API_BASE}/api/assignments/${encodeURIComponent(assignmentId)}`,
+    { signal }
+  );
+  return handleResponse<any>(res);
+}
+
+export async function updateAssignmentOnApi(
+  assignmentId: string,
+  changes: {
+    unit_id?: string | null;
+    title?: string;
+    instructions?: string;
+    due_date?: string;
+    max_grade?: number;
+    status?: 'draft' | 'published';
+  }
+): Promise<any> {
+  const res = await authFetch(
+    `${API_BASE}/api/assignments/${encodeURIComponent(assignmentId)}`,
+    { method: 'PATCH', body: JSON.stringify(changes) }
+  );
+  return handleResponse<any>(res);
+}
+
+export async function deleteAssignmentOnApi(assignmentId: string): Promise<void> {
+  const res = await authFetch(
+    `${API_BASE}/api/assignments/${encodeURIComponent(assignmentId)}`,
     { method: 'DELETE' }
   );
   if (!res.ok) await handleResponse(res);

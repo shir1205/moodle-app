@@ -13,23 +13,44 @@ import { SEED_ASSIGNMENTS, SEED_SUBMISSIONS, SEED_USERS } from '../data/seedData
 import { NotificationService } from './notificationService';
 import { CourseService } from './courseService';
 import { ACADEMIC_THRESHOLDS, ROLES } from '../config/constants';
+import { authFetch } from './apiClient';
+import {
+  deleteAssignmentOnApi,
+  fetchAssignmentById,
+  fetchGradingSubmissions,
+  fetchMyAssignmentGrade,
+  fetchStudentSubmission,
+  publishSubmissionGrade,
+  saveGradeDraft,
+  submitSolution,
+  updateAssignmentOnApi,
+  type GradingSubmissionsResponse,
+} from './coursesApi';
 
 const API_BASE =
   (import.meta as any).env?.VITE_COURSES_API_URL || 'http://localhost:8002';
 
-function getAuthHeaders(): Record<string, string> {
-  const token =
-    localStorage.getItem('token') ||
-    localStorage.getItem('access_token') ||
-    localStorage.getItem('campuscope_token') ||
-    '';
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+/** סיומות ההגשה שה-backend מקבל (ALLOWED_SUBMISSION_EXTENSIONS) */
+export const SERVER_SUBMISSION_FORMATS = [
+  '.pdf', '.zip', '.py', '.java', '.cs', '.cpp', '.sql', '.txt',
+];
+
+export function mapApiAssignment(item: any): Assignment {
+  return {
+    id: item.id,
+    courseId: item.course_id,
+    unitId: item.unit_id,
+    title: item.title,
+    instructions: item.instructions || '',
+    dueDate: item.due_date,
+    maxGrade: item.max_grade,
+    allowedFormats: item.allowed_formats || SERVER_SUBMISSION_FORMATS,
+    status: item.status,
+    createdAt: item.created_at,
+    submissionCount: item.submission_count,
+    mySubmission: item.my_submission ?? null,
+    myGrade: item.my_grade ?? null,
   };
-  if (token) {
-    headers.Authorization = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
-  }
-  return headers;
 }
 
 export class AssignmentService {
@@ -57,9 +78,7 @@ export class AssignmentService {
       ? `${API_BASE}/api/courses/${encodeURIComponent(courseId)}/assignments`
       : `${API_BASE}/api/assignments`;
 
-    const response = await fetch(url, {
-      headers: getAuthHeaders(),
-    });
+    const response = await authFetch(url);
 
     if (!response.ok) {
       throw new Error(`Failed to load assignments: ${response.status}`);
@@ -69,19 +88,129 @@ export class AssignmentService {
     const list = Array.isArray(data) ? data : [];
 
     return list
-      .map((item: any): Assignment => ({
-        id: item.id,
-        courseId: item.course_id,
-        unitId: item.unit_id,
-        title: item.title,
-        instructions: item.instructions,
-        dueDate: item.due_date,
-        maxGrade: item.max_grade,
-        allowedFormats: item.allowed_formats || ['.pdf', '.zip'],
-        status: item.status,
-        createdAt: item.created_at,
-      }))
+      .map(mapApiAssignment)
       .filter((assignment: Assignment) => !courseId || assignment.courseId === courseId);
+  }
+
+  // --- Real backend (backend-courses) methods used by the main routes ---
+
+  static async getAssignmentByIdFromApi(assignmentId: string): Promise<Assignment> {
+    return mapApiAssignment(await fetchAssignmentById(assignmentId));
+  }
+
+  static async updateAssignmentOnServer(
+    assignmentId: string,
+    params: {
+      unitId?: string;
+      title: string;
+      instructions: string;
+      dueDate: string;
+      maxGrade: number;
+      publish?: boolean;
+    }
+  ): Promise<Assignment> {
+    const updated = await updateAssignmentOnApi(assignmentId, {
+      unit_id: params.unitId || undefined,
+      title: params.title,
+      instructions: params.instructions,
+      due_date: params.dueDate,
+      max_grade: params.maxGrade,
+      ...(params.publish ? { status: 'published' as const } : {}),
+    });
+    return mapApiAssignment(updated);
+  }
+
+  static deleteAssignmentOnServer(assignmentId: string): Promise<void> {
+    return deleteAssignmentOnApi(assignmentId);
+  }
+
+  /** הגשה/החלפת פתרון אמיתית (העלאה ל-bucket + רשומה ב-Supabase). */
+  static async submitSolutionToServer(assignmentId: string, file: File): Promise<void> {
+    await submitSolution({ userId: '', role: 'STUDENT' }, assignmentId, file);
+  }
+
+  /** המרת תשובת grading-submissions ל-Submission של הפרונט. */
+  static mapGradingResponse(
+    res: GradingSubmissionsResponse,
+    assignmentId: string,
+    dueDate?: string
+  ): Submission[] {
+    const due = dueDate ? new Date(dueDate).getTime() : undefined;
+    return (res.submissions as any[]).map((s): Submission => {
+      const g = s.submission_grades;
+      const published = Boolean(g?.published_at);
+      return {
+        id: s.id,
+        assignmentId,
+        courseId: res.assignment.course_id,
+        studentId: s.student_id || '',
+        studentName: s.student_name || s.student_id || 'סטודנט',
+        submittedAt: s.submitted_at || '',
+        fileName: s.file_name,
+        fileSize: '',
+        fileUrl: s.file_url || '#',
+        isLate: Boolean(due && s.submitted_at && new Date(s.submitted_at).getTime() > due),
+        status: published ? 'graded' : 'submitted',
+        grade: published ? g.grade : undefined,
+        feedback: published ? g.feedback : undefined,
+        gradedAt: published ? g.published_at : undefined,
+        draftGrade: !published && g ? g.grade : undefined,
+        draftFeedback: !published && g ? g.feedback : undefined,
+      };
+    });
+  }
+
+  /** כל ההגשות של מטלה (מרצה/אדמין). */
+  static async fetchSubmissionsForStaff(
+    assignmentId: string,
+    dueDate?: string
+  ): Promise<{ submissions: Submission[]; maxGrade: number }> {
+    const res = await fetchGradingSubmissions(assignmentId);
+    return {
+      submissions: this.mapGradingResponse(res, assignmentId, dueDate),
+      maxGrade: res.assignment.max_grade,
+    };
+  }
+
+  /** ההגשה והציון המפורסם של הסטודנט המחובר (0 או 1 פריטים). */
+  static async fetchMySubmissionFromApi(
+    assignmentId: string,
+    courseId: string,
+    studentId: string,
+    studentName: string
+  ): Promise<Submission[]> {
+    const subs = await fetchStudentSubmission(assignmentId, studentId);
+    if (!subs.length) return [];
+    const s = subs[0];
+    const grade = await fetchMyAssignmentGrade(assignmentId).catch(() => null);
+    return [
+      {
+        id: s.id,
+        assignmentId,
+        courseId,
+        studentId,
+        studentName,
+        submittedAt: s.submitted_at || s.updated_at || '',
+        fileName: s.file_name,
+        fileSize: '',
+        fileUrl: s.file_url || '#',
+        isLate: false,
+        status: grade ? 'graded' : 'submitted',
+        grade: grade?.grade,
+        feedback: grade?.feedback,
+        gradedAt: grade?.published_at,
+      },
+    ];
+  }
+
+  /** שמירת טיוטה ופרסום מיידי של ציון (מפעיל את ההתראה לסטודנט). */
+  static async saveAndPublishGrade(
+    submissionId: string,
+    grade: number,
+    feedback: string
+  ): Promise<void> {
+    await saveGradeDraft(submissionId, { grade, feedback });
+    await publishSubmissionGrade(submissionId);
   }
 
   static getAssignmentById(assignmentId: string): Assignment | undefined {
@@ -434,9 +563,8 @@ export class AssignmentService {
     },
     status: 'draft' | 'published'
   ): Promise<Assignment> {
-    const response = await fetch(`${API_BASE}/api/assignments`, {
+    const response = await authFetch(`${API_BASE}/api/assignments`, {
       method: 'POST',
-      headers: getAuthHeaders(),
       body: JSON.stringify({
         course_id: params.courseId,
         unit_id: params.unitId || null,

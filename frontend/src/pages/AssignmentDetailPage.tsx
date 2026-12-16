@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -12,7 +12,7 @@ import { AssignmentService } from '../services/assignmentService';
 import { CountdownTimer } from '../components/common/CountdownTimer';
 import { Modal } from '../components/common/Modal';
 import { ROLES, ACADEMIC_THRESHOLDS } from '../config/constants';
-import { Submission } from '../types';
+import { Assignment, Course, Submission } from '../types';
 import {
   FileCheck,
   Upload,
@@ -35,15 +35,51 @@ export const AssignmentDetailPage: React.FC = () => {
   const { currentUser, role } = useAuth();
   const { showToast } = useToast();
 
-  const course = CourseService.getCourseById(courseId || '');
-  const [assignment, setAssignment] = useState(() =>
-    AssignmentService.getAssignmentById(assignmentId || '')
-  );
+  const userId = currentUser?.id;
+  const userName = currentUser?.name || '';
+  const isStaffUser = role === ROLES.LECTURER || role === ROLES.ADMIN;
 
-  // Submissions state
-  const [submissions, setSubmissions] = useState<Submission[]>(() =>
-    AssignmentService.getSubmissionsForAssignment(assignmentId || '')
-  );
+  // המטלה, הקורס וההגשות נטענים מה-backend (Supabase)
+  const [course, setCourse] = useState<Course | undefined>(undefined);
+  const [assignment, setAssignment] = useState<Assignment | undefined>(undefined);
+  const [submissions, setSubmissions] = useState<Submission[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+
+  const loadAll = useCallback(async () => {
+    if (!assignmentId || !userId) return;
+    try {
+      const [courses, loaded] = await Promise.all([
+        CourseService.fetchMyCoursesFromApi(),
+        AssignmentService.getAssignmentByIdFromApi(assignmentId),
+      ]);
+      setCourse(courses.find((c) => c.id === (courseId || loaded.courseId)));
+      setAssignment(loaded);
+      if (isStaffUser) {
+        const res = await AssignmentService.fetchSubmissionsForStaff(assignmentId, loaded.dueDate);
+        setSubmissions(res.submissions);
+      } else {
+        setSubmissions(
+          await AssignmentService.fetchMySubmissionFromApi(
+            assignmentId,
+            loaded.courseId,
+            userId,
+            userName
+          )
+        );
+      }
+      setLoadError('');
+    } catch (err: any) {
+      setLoadError(err?.message || 'לא ניתן לטעון את המטלה מהשרת');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [assignmentId, courseId, userId, userName, isStaffUser]);
+
+  useEffect(() => {
+    setIsLoading(true);
+    void loadAll();
+  }, [loadAll]);
 
   // Student specific submission
   const studentSubmission = currentUser
@@ -62,10 +98,14 @@ export const AssignmentDetailPage: React.FC = () => {
   const [inputFeedback, setInputFeedback] = useState<string>('');
   const [gradingError, setGradingError] = useState<string>('');
 
+  if (isLoading) {
+    return <div className="py-12 text-center text-sm text-slate-500">טוען מטלה...</div>;
+  }
+
   if (!assignment || !course) {
     return (
       <div className="py-12 text-center">
-        <h2 className="text-xl font-bold">המטלה לא נמצאה</h2>
+        <h2 className="text-xl font-bold">{loadError || 'המטלה לא נמצאה'}</h2>
         <Link to="/courses" className="text-indigo-600 underline text-sm mt-2 inline-block">
           חזרה לרשימת הקורסים
         </Link>
@@ -73,7 +113,7 @@ export const AssignmentDetailPage: React.FC = () => {
     );
   }
 
-  const isStaff = role === ROLES.LECTURER || role === ROLES.TA || role === ROLES.ADMIN;
+  const isStaff = role === ROLES.LECTURER || role === ROLES.ADMIN;
   const canEditAssignment = role === ROLES.LECTURER || role === ROLES.ADMIN;
   const isSubmissionWindowOpen = AssignmentService.isSubmissionWindowOpen(assignment.dueDate);
 
@@ -132,24 +172,16 @@ export const AssignmentDetailPage: React.FC = () => {
     setIsSubmitting(true);
     setSubmissionError('');
 
-    const formattedSize = (selectedFile.size / (1024 * 1024)).toFixed(2) + ' MB';
-    const res = AssignmentService.submitAssignment({
-      assignmentId: assignment.id,
-      courseId: course.id,
-      studentId: currentUser.id,
-      studentName: currentUser.name,
-      fileName: selectedFile.name,
-      fileSize: formattedSize,
-    });
-
-    setIsSubmitting(false);
-
-    if (!res.success) {
-      setSubmissionError(res.error || 'אירעה שגיאה בעת ההגשה');
+    try {
+      await AssignmentService.submitSolutionToServer(assignment.id, selectedFile);
+    } catch (err: any) {
+      setIsSubmitting(false);
+      setSubmissionError(err?.message || 'אירעה שגיאה בעת ההגשה');
       return;
     }
 
-    setSubmissions(AssignmentService.getSubmissionsForAssignment(assignment.id));
+    setIsSubmitting(false);
+    await loadAll();
     setSelectedFile(null);
     showToast('המטלה הוגשה בהצלחה!', 'success');
 
@@ -158,7 +190,7 @@ export const AssignmentDetailPage: React.FC = () => {
     } catch {}
   };
 
-  const handleGradeSubmit = (e: React.FormEvent) => {
+  const handleGradeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!gradingSubmission) return;
 
@@ -167,19 +199,18 @@ export const AssignmentDetailPage: React.FC = () => {
       return;
     }
 
-    const res = AssignmentService.gradeSubmission({
-      submissionId: gradingSubmission.id,
-      grade: Number(inputGrade),
-      feedback: inputFeedback.trim(),
-      gradedBy: currentUser?.name || (role === ROLES.TA ? 'מתרגל הקורס' : 'מרצה הקורס'),
-    });
-
-    if (!res.success) {
-      setGradingError(res.error || 'שגיאה בשמירת הציון');
+    try {
+      await AssignmentService.saveAndPublishGrade(
+        gradingSubmission.id,
+        Number(inputGrade),
+        inputFeedback.trim()
+      );
+    } catch (err: any) {
+      setGradingError(err?.message || 'שגיאה בשמירת הציון');
       return;
     }
 
-    setSubmissions(AssignmentService.getSubmissionsForAssignment(assignment.id));
+    await loadAll();
     setGradingSubmission(null);
     showToast('הציון והמשוב פורסמו ונשלחה התראה לסטודנט!', 'success');
   };
@@ -291,7 +322,7 @@ export const AssignmentDetailPage: React.FC = () => {
             <div className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200">
-                  ציון שנקבע על ידי המתרגל/ת ({studentSubmission.gradedBy}):
+                  ציון שנקבע על ידי צוות ההוראה:
                 </span>
                 <span className="text-xl font-extrabold text-indigo-600 dark:text-indigo-400">
                   {studentSubmission.grade} / {assignment.maxGrade}
@@ -312,7 +343,9 @@ export const AssignmentDetailPage: React.FC = () => {
                 <FileCheck className="w-6 h-6 text-emerald-600 shrink-0" />
                 <div>
                   <div className="text-xs font-bold text-slate-900 dark:text-white">
-                    {studentSubmission.fileName} ({studentSubmission.fileSize})
+                    <a href={studentSubmission.fileUrl} target="_blank" rel="noreferrer" className="underline">
+                      {studentSubmission.fileName}
+                    </a>
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
                     הוגש ב-{new Date(studentSubmission.submittedAt).toLocaleDateString('he-IL')} בשעה{' '}
@@ -422,7 +455,7 @@ export const AssignmentDetailPage: React.FC = () => {
         </div>
       )}
 
-      {/* STAFF: CHECK ASSIGNMENTS / GRADING HUB (Lecturer, TA, Admin) */}
+      {/* STAFF: CHECK ASSIGNMENTS / GRADING HUB (Lecturer, Admin) */}
       {isStaff && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-sm space-y-5">
           <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
@@ -462,7 +495,9 @@ export const AssignmentDetailPage: React.FC = () => {
                         <span>{sub.studentName}</span>
                       </td>
                       <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
-                        {sub.fileName} ({sub.fileSize})
+                        <a href={sub.fileUrl} target="_blank" rel="noreferrer" className="underline">
+                          {sub.fileName}
+                        </a>
                       </td>
                       <td className="py-3 px-3 text-slate-500 tabular-nums">
                         {new Date(sub.submittedAt).toLocaleString('he-IL')}
