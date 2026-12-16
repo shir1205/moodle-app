@@ -14,24 +14,19 @@ import {
   Moon,
   LogOut,
   User,
-  Users,
-  Inbox,
   Menu,
   X,
   GraduationCap,
   Key,
 } from 'lucide-react';
-import { MockInboxModal } from '../common/MockInboxModal';
 import { ForgotPasswordModal } from '../auth/ForgotPasswordModal';
 
 export const Navbar: React.FC = () => {
-  const { currentUser, role, unreadCount, logout, switchUser, allUsers } = useAuth();
+  const { currentUser, role, unreadCount, logout } = useAuth();
   const { isDark, toggleTheme } = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
 
-  const [showSwitchMenu, setShowSwitchMenu] = useState(false);
-  const [showInboxModal, setShowInboxModal] = useState(false);
   const [showForgotPasswordModal, setShowForgotPasswordModal] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -54,12 +49,6 @@ export const Navbar: React.FC = () => {
     } else {
       navigate('/?focus=login#auth-card');
     }
-  };
-
-  const handleQuickSwitch = (userId: string) => {
-    switchUser(userId);
-    setShowSwitchMenu(false);
-    navigate('/');
   };
 
   // Role-specific nav links according to Scenario 3 & 4 and RBAC
@@ -143,18 +132,8 @@ export const Navbar: React.FC = () => {
             })}
           </nav>
 
-          {/* Zone 3: Actions (Bell with unread counter, theme toggle, quick user switch, user profile & logout) */}
+          {/* Zone 3: Actions (Bell with unread counter, theme toggle, user profile & logout) */}
           <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0">
-            {/* Mock Email Inbox Inspector button */}
-            <button
-              onClick={() => setShowInboxModal(true)}
-              className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-              title="תיבת דואר מדומה (אימיילים ואימותים)"
-              aria-label="דואר מדומה"
-            >
-              <Inbox className="w-4 h-4" />
-            </button>
-
             {/* Dark Mode Toggle */}
             <button
               onClick={toggleTheme}
@@ -181,50 +160,6 @@ export const Navbar: React.FC = () => {
                     </span>
                   )}
                 </Link>
-
-                {/* Quick Role / User Switcher for seamless evaluation */}
-                <div className="relative">
-                  <button
-                    onClick={() => setShowSwitchMenu(!showSwitchMenu)}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-750 transition-colors"
-                    title="החלף משתמש לבדיקה מהירה"
-                  >
-                    <Users className="w-3.5 h-3.5 text-indigo-500" />
-                    <span className="hidden md:inline">החלף משתמש</span>
-                  </button>
-
-                  {showSwitchMenu && (
-                    <div className="absolute start-0 mt-2 w-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl py-1.5 z-50 animate-in fade-in zoom-in-95">
-                      <div className="px-3 py-1.5 text-[11px] font-bold text-slate-400 uppercase tracking-wider border-b border-slate-100 dark:border-slate-800">
-                        משתמשי הדגמה מהירים
-                      </div>
-                      {allUsers.slice(0, 6).map((u) => (
-                        <button
-                          key={u.id}
-                          onClick={() => handleQuickSwitch(u.id)}
-                          className={`w-full flex items-center gap-2.5 px-3 py-2 text-start text-xs transition-colors ${
-                            currentUser.id === u.id
-                              ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 font-bold'
-                              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <img
-                            src={u.avatarUrl || 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=64&q=80'}
-                            alt={u.name}
-                            className="w-6 h-6 rounded-full object-cover shrink-0"
-                            referrerPolicy="no-referrer"
-                          />
-                          <div className="flex-1 truncate">
-                            <div>{u.name}</div>
-                            <div className="text-[10px] text-slate-400 font-normal">
-                              {ROLE_LABELS[u.role]} · {u.email}
-                            </div>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
 
                 {/* User Profile Avatar & Name */}
                 <Link
@@ -315,9 +250,6 @@ export const Navbar: React.FC = () => {
           </div>
         )}
       </header>
-
-      {/* Mock Inbox Modal */}
-      <MockInboxModal isOpen={showInboxModal} onClose={() => setShowInboxModal(false)} />
 
       {/* Forgot Password Modal */}
       <ForgotPasswordModal
