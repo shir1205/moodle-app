@@ -5,11 +5,11 @@
 
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { CourseService } from '../services/courseService';
 import { AssignmentService } from '../services/assignmentService';
-import { ACADEMIC_THRESHOLDS, FILE_UPLOAD_LIMITS, ROLES } from '../config/constants';
+import { ACADEMIC_THRESHOLDS, FILE_UPLOAD_LIMITS } from '../config/constants';
+import { Assignment, Course } from '../types';
 import {
   FileCheck,
   Calendar,
@@ -28,25 +28,16 @@ export const CreateAssignmentPage: React.FC = () => {
     courseId: string;
     assignmentId?: string;
   }>();
-  const { currentUser, role } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
   const isEditing = Boolean(assignmentId);
-  const existingAssignment = assignmentId
-    ? AssignmentService.getAssignmentById(assignmentId)
-    : undefined;
-
-  const courses = CourseService.getCoursesForUser(
-    currentUser?.id || '',
-    role || ROLES.LECTURER,
-    currentUser?.assignedCourseIds || []
-  );
-
-  const [selectedCourseId, setSelectedCourseId] = useState<string>(
-    paramCourseId || (courses.length > 0 ? courses[0].id : '')
-  );
-  const selectedCourse = CourseService.getCourseById(selectedCourseId);
+  // קורסים, יחידות ומטלה קיימת נטענים מה-backend (Supabase)
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [existingAssignment, setExistingAssignment] = useState<Assignment | undefined>(undefined);
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(paramCourseId || '');
+  const [selectedCourse, setSelectedCourse] = useState<Course | undefined>(undefined);
+  const [isSaving, setIsSaving] = useState(false);
 
   const [selectedUnitId, setSelectedUnitId] = useState<string>('');
   const [title, setTitle] = useState('');
@@ -60,34 +51,54 @@ export const CreateAssignmentPage: React.FC = () => {
   const [formError, setFormError] = useState('');
   const [showDeleteModal, setShowDeleteModal] = useState(false);
 
-  // Enforce RBAC: TAs cannot create, edit, or delete assignments
-  if (role === ROLES.TA) {
-    return (
-      <div className="max-w-xl mx-auto py-12 text-center space-y-4">
-        <div className="p-4 rounded-2xl bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
-          <AlertCircle className="w-8 h-8 text-amber-600 mx-auto mb-2" />
-          <h2 className="text-base font-bold">אין לך הרשאה לצפות בעמוד זה</h2>
-          <p className="text-xs mt-1">
-            סמכות יצירה, עריכה ומחיקה של מטלות נתונה למרצה הקורס ולאדמין בלבד.
-          </p>
-        </div>
-        <Link
-          to={`/courses/${paramCourseId || ''}`}
-          className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold shadow-sm"
-        >
-          <ArrowRight className="w-3.5 h-3.5" />
-          <span>חזרה לקורס</span>
-        </Link>
-      </div>
-    );
-  }
+  // הרשאות יצירה/עריכה נאכפות ב-ProtectedRoute (App.tsx) ובבק (מרצה הקורס או אדמין)
+
+  useEffect(() => {
+    let active = true;
+    CourseService.fetchMyCoursesFromApi()
+      .then((list) => {
+        if (!active) return;
+        setCourses(list);
+        setSelectedCourseId((current) => current || list[0]?.id || '');
+      })
+      .catch((err: any) => active && setFormError(err?.message || 'לא ניתן לטעון את הקורסים'));
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!assignmentId) return;
+    let active = true;
+    AssignmentService.getAssignmentByIdFromApi(assignmentId)
+      .then((a) => active && setExistingAssignment(a))
+      .catch((err: any) => active && setFormError(err?.message || 'לא ניתן לטעון את המטלה'));
+    return () => {
+      active = false;
+    };
+  }, [assignmentId]);
+
+  useEffect(() => {
+    if (!selectedCourseId) return;
+    let active = true;
+    CourseService.fetchUnitsFromApi(selectedCourseId)
+      .then((units) => {
+        if (!active) return;
+        const base = courses.find((c) => c.id === selectedCourseId);
+        setSelectedCourse(base ? { ...base, units } : undefined);
+      })
+      .catch(() => active && setSelectedCourse(undefined));
+    return () => {
+      active = false;
+    };
+  }, [selectedCourseId, courses]);
 
   // Populate fields if editing
   useEffect(() => {
     if (existingAssignment) {
       setTitle(existingAssignment.title);
       setInstructions(existingAssignment.instructions);
-      setSelectedUnitId(existingAssignment.unitId);
+      setSelectedUnitId(existingAssignment.unitId || '');
       setSelectedCourseId(existingAssignment.courseId);
       setMaxGrade(existingAssignment.maxGrade);
       setAllowedFormats(existingAssignment.allowedFormats);
@@ -132,7 +143,7 @@ export const CreateAssignmentPage: React.FC = () => {
   const isFormValid =
     isTitleValid &&
     selectedCourseId &&
-    selectedUnitId &&
+    (selectedUnitId || isEditing) &&
     dueDate &&
     !isDueInPast &&
     allowedFormats.length > 0;
@@ -155,8 +166,24 @@ export const CreateAssignmentPage: React.FC = () => {
       return;
     }
 
-    if (isEditing && assignmentId) {
-      const res = AssignmentService.updateAssignment(assignmentId, {
+    setIsSaving(true);
+    try {
+      if (isEditing && assignmentId) {
+        await AssignmentService.updateAssignmentOnServer(assignmentId, {
+          unitId: selectedUnitId,
+          title: title.trim(),
+          instructions,
+          dueDate: fullDueIso,
+          maxGrade,
+          // מטלה בטיוטה שנשמרת עם "פרסם" מתפרסמת (ומפעילה התראה לסטודנטים)
+          publish: status === 'published' && existingAssignment?.status === 'draft',
+        });
+        showToast('המטלה עודכנה בהצלחה!', 'success');
+        navigate(`/courses/${selectedCourseId}/assignments/${assignmentId}`);
+        return;
+      }
+
+      const params = {
         courseId: selectedCourseId,
         unitId: selectedUnitId,
         title: title.trim(),
@@ -164,72 +191,32 @@ export const CreateAssignmentPage: React.FC = () => {
         dueDate: fullDueIso,
         maxGrade,
         allowedFormats,
-        status,
-      });
-
-      if (!res.success) {
-        setFormError(res.error || 'אירעה שגיאה בעדכון המטלה');
-        return;
-      }
-
-      showToast('המטלה עודכנה בהצלחה!', 'success');
-      navigate(`/courses/${selectedCourseId}/assignments/${assignmentId}`);
-      } else {
+      };
       if (status === 'draft') {
-        try {
-          await AssignmentService.createDraftAssignment({
-            courseId: selectedCourseId,
-            unitId: selectedUnitId,
-            title: title.trim(),
-            instructions,
-            dueDate: fullDueIso,
-            maxGrade,
-            allowedFormats,
-          });
-
-          showToast('המטלה נשמרה כטיוטה', 'success');
-          navigate(`/courses/${selectedCourseId}`);
-        } catch (error) {
-          console.error('Failed to create draft:', error);
-          setFormError('לא ניתן לשמור את המטלה כרגע. נסי שוב מאוחר יותר.');
-        }
-
-        return;
+        await AssignmentService.createDraftAssignment(params);
+        showToast('המטלה נשמרה כטיוטה', 'success');
+      } else {
+        await AssignmentService.createAssignmentOnServer(params, 'published');
+        showToast('המטלה פורסמה בהצלחה לסטודנטים!', 'success');
       }
-
-      try {
-        await AssignmentService.createAssignmentOnServer(
-          {
-            courseId: selectedCourseId,
-            unitId: selectedUnitId,
-            title: title.trim(),
-            instructions,
-            dueDate: fullDueIso,
-            maxGrade,
-            allowedFormats,
-          },
-          'published'
-        );
-      } catch (error: any) {
-        console.error('Failed to publish assignment:', error);
-        setFormError(error?.message || 'לא ניתן לפרסם את המטלה כרגע. נסי שוב מאוחר יותר.');
-        return;
-      }
-
-      showToast('המטלה פורסמה בהצלחה לסטודנטים!', 'success');
       navigate(`/courses/${selectedCourseId}`);
+    } catch (error: any) {
+      console.error('Failed to save assignment:', error);
+      setFormError(error?.message || 'לא ניתן לשמור את המטלה כרגע. נסי שוב מאוחר יותר.');
+    } finally {
+      setIsSaving(false);
     }
   };
 
-  const handleDeleteAssignment = () => {
+  const handleDeleteAssignment = async () => {
     if (!assignmentId) return;
-    const res = AssignmentService.deleteAssignment(assignmentId);
-    if (res.success) {
+    try {
+      await AssignmentService.deleteAssignmentOnServer(assignmentId);
       setShowDeleteModal(false);
       showToast('המטלה וכל ההגשות המשויכות אליה נמחקו בהצלחה', 'info');
       navigate(`/courses/${selectedCourseId}`);
-    } else {
-      setFormError(res.error || 'שגיאה במחיקת המטלה');
+    } catch (error: any) {
+      setFormError(error?.message || 'שגיאה במחיקת המטלה');
     }
   };
 
@@ -473,7 +460,7 @@ export const CreateAssignmentPage: React.FC = () => {
 
             <button
               type="button"
-              disabled={!isFormValid}
+              disabled={!isFormValid || isSaving}
               onClick={() => handleSubmit('published')}
               className="flex-1 sm:flex-none px-5 py-2.5 text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white transition-colors shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
             >

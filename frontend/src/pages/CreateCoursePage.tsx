@@ -3,56 +3,86 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { CourseService } from '../services/courseService';
+import { BackendUserRecord, fetchAllUsersFromApi } from '../services/adminApi';
 import { THEME_COLORS } from '../config/constants';
 import { BookOpen, Plus, ArrowRight } from 'lucide-react';
 
 export const CreateCoursePage: React.FC = () => {
-  const { currentUser, allUsers } = useAuth();
+  useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
-  const lecturers = allUsers.filter((u) => u.role === 'lecturer');
+  // מרצים אמיתיים מהשרת (טבלת users ב-Supabase), לא נתוני דמו
+  const [lecturers, setLecturers] = useState<BackendUserRecord[]>([]);
+  const [lecturersLoading, setLecturersLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [title, setTitle] = useState('');
   const [code, setCode] = useState('');
   const [description, setDescription] = useState('');
   const [department, setDepartment] = useState('מדעי המחשב');
   const [semester, setSemester] = useState('סמסטר א׳ תשפ״ו');
-  const [selectedLecturerId, setSelectedLecturerId] = useState<string>(
-    lecturers.length > 0 ? lecturers[0].id : 'user-lecturer-1'
-  );
+  const [selectedLecturerId, setSelectedLecturerId] = useState<string>('');
   const [accentColor, setAccentColor] = useState<string>(THEME_COLORS.PRIMARY);
   const [error, setError] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  useEffect(() => {
+    let active = true;
+    fetchAllUsersFromApi()
+      .then((users) => {
+        if (!active) return;
+        const onlyLecturers = users.filter((u) => u.role === 'lecturer');
+        setLecturers(onlyLecturers);
+        setSelectedLecturerId((current) => current || onlyLecturers[0]?.id || '');
+      })
+      .catch((err: any) => {
+        if (active) setError(err?.message || 'לא ניתן לטעון את רשימת המרצים מהשרת');
+      })
+      .finally(() => {
+        if (active) setLecturersLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || !code.trim()) {
       setError('נא למלא שם קורס וקוד קורס');
       return;
     }
+    const lecturer = lecturers.find((u) => u.id === selectedLecturerId);
+    if (!lecturer) {
+      setError('נא לבחור מרצה אחראי מהרשימה');
+      return;
+    }
 
-    const lecturer = allUsers.find((u) => u.id === selectedLecturerId) || {
-      id: 'user-lecturer-1',
-      name: 'ד"ר מיכל לוי',
-    };
-
-    const newCourse = CourseService.createCourse({
-      title: title.trim(),
-      code: code.trim().toUpperCase(),
-      description: description.trim(),
-      department,
-      semester,
-      lecturerId: lecturer.id,
-      lecturerName: lecturer.name,
-      accentColor,
-    });
-
-    showToast(`הקורס "${newCourse.title}" נוצר בהצלחה והוקצה למרצה ${lecturer.name}!`, 'success');
-    navigate(`/courses/${newCourse.id}`);
+    setSaving(true);
+    setError('');
+    try {
+      const newCourse = await CourseService.createCourseOnServer({
+        title,
+        code,
+        description,
+        department,
+        semester,
+        lecturerId: lecturer.id,
+      });
+      showToast(
+        `הקורס "${newCourse.title}" נוצר בהצלחה והוקצה למרצה ${lecturer.full_name}!`,
+        'success'
+      );
+      navigate(`/courses/${newCourse.id}`);
+    } catch (err: any) {
+      setError(err?.message || 'יצירת הקורס נכשלה');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -154,9 +184,13 @@ export const CreateCoursePage: React.FC = () => {
               onChange={(e) => setSelectedLecturerId(e.target.value)}
               className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
             >
+              {lecturersLoading && <option value="">טוען מרצים...</option>}
+              {!lecturersLoading && lecturers.length === 0 && (
+                <option value="">לא נמצאו מרצים במערכת</option>
+              )}
               {lecturers.map((lec) => (
                 <option key={lec.id} value={lec.id}>
-                  {lec.name} ({lec.email}) - {lec.department}
+                  {lec.full_name || lec.email} ({lec.email})
                 </option>
               ))}
             </select>
@@ -195,7 +229,8 @@ export const CreateCoursePage: React.FC = () => {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5"
+              disabled={saving || lecturersLoading}
+              className="px-5 py-2 disabled:opacity-50 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5"
             >
               <Plus className="w-4 h-4" />
               <span>צור קורס חדש</span>
