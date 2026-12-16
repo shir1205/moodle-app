@@ -322,8 +322,13 @@ export const AiAssistantPage: React.FC = () => {
     setSummaryNotice('');
     try {
       const res = await AiService.generateSummary(summaryInput, selectedCourse?.title);
-      setSummaryResult(res.result);
-      if (res.warning) setSummaryNotice(res.warning);
+      if (res.isFallback) {
+        setSummaryResult(null);
+        setSummaryNotice(res.warning || AI_CONFIG.BUSY_FALLBACK_MESSAGE);
+      } else {
+        setSummaryResult(res.result);
+        if (res.warning) setSummaryNotice(res.warning);
+      }
     } catch {
       setSummaryNotice(AI_CONFIG.BUSY_FALLBACK_MESSAGE);
     } finally {
