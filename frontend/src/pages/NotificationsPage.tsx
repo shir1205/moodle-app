@@ -39,10 +39,8 @@ export const NotificationsPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'center' | 'preferences'>('center');
   const [filterType, setFilterType] = useState<'all' | 'unread'>('all');
 
-  // Notifications state (avoid seeding mock data when authenticated with JWT)
-  const [notifications, setNotifications] = useState<Notification[]>(() =>
-    currentUser && !getAuthToken() ? NotificationService.getNotifications(currentUser.id) : []
-  );
+  // Notifications state (never fall back to SEED_NOTIFICATIONS)
+  const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadNotifications, setUnreadNotifications] = useState<Notification[] | null>(null);
   const [isLoadingNotifications, setIsLoadingNotifications] = useState<boolean>(() =>
     Boolean(currentUser && getAuthToken())
@@ -51,23 +49,19 @@ export const NotificationsPage: React.FC = () => {
   const [isMarkingAll, setIsMarkingAll] = useState(false);
 
   // Preferences state
-  const [prefs, setPrefs] = useState<NotificationPreference>(() =>
-    currentUser && !getAuthToken()
-      ? NotificationService.getPreferences(currentUser.id)
-      : {
-          userId: currentUser?.id ?? '',
-          gradeInApp: true,
-          gradeEmail: true,
-          aiFeedbackInApp: true,
-          aiFeedbackEmail: false,
-          newAssignmentInApp: true,
-          newAssignmentEmail: true,
-          reminderInApp: true,
-          reminderEmail: true,
-          lecturerMessageInApp: true,
-          lecturerMessageEmail: true,
-        }
-  );
+  const [prefs, setPrefs] = useState<NotificationPreference>(() => ({
+    userId: currentUser?.id ?? '',
+    gradeInApp: true,
+    gradeEmail: true,
+    aiFeedbackInApp: true,
+    aiFeedbackEmail: false,
+    newAssignmentInApp: true,
+    newAssignmentEmail: true,
+    reminderInApp: true,
+    reminderEmail: true,
+    lecturerMessageInApp: true,
+    lecturerMessageEmail: true,
+  }));
   const [isLoadingPrefs, setIsLoadingPrefs] = useState<boolean>(() =>
     Boolean(currentUser && getAuthToken())
   );
@@ -76,6 +70,13 @@ export const NotificationsPage: React.FC = () => {
 
   const loadNotifications = useCallback(async () => {
     if (!currentUser) return;
+    if (!getAuthToken()) {
+      setNotifications([]);
+      setUnreadNotifications(null);
+      setNotificationsError(null);
+      setIsLoadingNotifications(false);
+      return;
+    }
     setIsLoadingNotifications(true);
     setNotificationsError(null);
     try {
@@ -103,6 +104,11 @@ export const NotificationsPage: React.FC = () => {
 
   const loadPreferences = useCallback(async () => {
     if (!currentUser) return;
+    if (!getAuthToken()) {
+      setPrefsError(null);
+      setIsLoadingPrefs(false);
+      return;
+    }
     setIsLoadingPrefs(true);
     setPrefsError(null);
     try {
@@ -242,27 +248,27 @@ export const NotificationsPage: React.FC = () => {
       </div>
 
       {/* Tabs: Center vs Preferences */}
-      <div className="flex border-b border-slate-200 dark:border-slate-800 gap-4">
+      <div className="flex border-b border-slate-200 dark:border-slate-800 gap-4 overflow-x-auto">
         <button
           onClick={() => setActiveTab('center')}
-          className={`pb-3 text-sm font-bold border-b-2 transition-colors ${
+          className={`pb-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
             activeTab === 'center'
               ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
-          מרכז ההתראות (S4-T1)
+          מרכז ההתראות
         </button>
         <button
           onClick={() => setActiveTab('preferences')}
-          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 ${
+          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
             activeTab === 'preferences'
               ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
           <Sliders className="w-4 h-4" />
-          <span>העדפות התראה (S4-T2)</span>
+          <span>העדפות התראה</span>
         </button>
       </div>
 
@@ -344,9 +350,9 @@ export const NotificationsPage: React.FC = () => {
 
                   {/* Content */}
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3
-                        className={`text-sm ${
+                        className={`text-sm break-words min-w-0 ${
                           !notif.isRead
                             ? 'font-bold text-slate-900 dark:text-white'
                             : 'font-semibold text-slate-700 dark:text-slate-300'

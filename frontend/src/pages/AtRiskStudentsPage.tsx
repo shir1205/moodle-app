@@ -28,11 +28,10 @@ import {
 export const AtRiskStudentsPage: React.FC = () => {
   const { currentUser } = useAuth();
   const { showToast } = useToast();
-  const lecturerId = currentUser?.id || 'user-lecturer-1';
+  const lecturerId = currentUser?.id ?? '';
   const courses = CourseService.getCoursesForUser(lecturerId, 'lecturer', currentUser?.assignedCourseIds || []);
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>('all');
-  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
   const [atRiskStudents, setAtRiskStudents] = useState<AtRiskStudent[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -70,20 +69,6 @@ export const AtRiskStudentsPage: React.FC = () => {
   useEffect(() => {
     loadAtRiskStudents();
   }, [loadAtRiskStudents]);
-
-  const handleToggleStudent = (studentId: string) => {
-    setSelectedStudentIds((prev) =>
-      prev.includes(studentId) ? prev.filter((id) => id !== studentId) : [...prev, studentId]
-    );
-  };
-
-  const handleSelectAll = () => {
-    if (selectedStudentIds.length === atRiskStudents.length) {
-      setSelectedStudentIds([]);
-    } else {
-      setSelectedStudentIds(atRiskStudents.map((s) => s.studentId));
-    }
-  };
 
   const handleOpenDraftForStudent = async (student: AtRiskStudent) => {
     setTargetStudent(student);
@@ -241,81 +226,61 @@ export const AtRiskStudentsPage: React.FC = () => {
             <table className="w-full text-start text-xs border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-400">
-                  <th className="py-2.5 px-3 text-start w-8">
-                    <input
-                      type="checkbox"
-                      checked={
-                        selectedStudentIds.length === atRiskStudents.length &&
-                        atRiskStudents.length > 0
-                      }
-                      onChange={handleSelectAll}
-                      className="rounded text-indigo-600"
-                    />
-                  </th>
-                  <th className="py-2.5 px-3 font-semibold text-start">שם הסטודנט</th>
-                  <th className="py-2.5 px-3 font-semibold text-start">קורס</th>
-                  <th className="py-2.5 px-3 font-semibold text-start">ממוצע ציונים</th>
-                  <th className="py-2.5 px-3 font-semibold text-start">מטלות שלא הוגשו</th>
-                  <th className="py-2.5 px-3 font-semibold text-start">סיבת התראה</th>
-                  <th className="py-2.5 px-3 font-semibold text-start">רמת חומרה</th>
-                  <th className="py-2.5 px-3 font-semibold text-end">פעולות</th>
+                  <th className="py-2.5 px-3 font-semibold text-start whitespace-nowrap">שם הסטודנט</th>
+                  <th className="py-2.5 px-3 font-semibold text-start whitespace-nowrap">קורס</th>
+                  <th className="py-2.5 px-3 font-semibold text-start whitespace-nowrap">ממוצע ציונים</th>
+                  <th className="py-2.5 px-3 font-semibold text-start whitespace-nowrap">מטלות שלא הוגשו</th>
+                  <th className="py-2.5 px-3 font-semibold text-start min-w-[180px]">סיבת התראה</th>
+                  <th className="py-2.5 px-3 font-semibold text-start whitespace-nowrap">רמת חומרה</th>
+                  <th className="py-2.5 px-3 font-semibold text-end whitespace-nowrap">פעולות</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {atRiskStudents.map((student) => {
-                  const isSelected = selectedStudentIds.includes(student.studentId);
-                  return (
-                    <tr
-                      key={`${student.courseId}-${student.studentId}`}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                    >
-                      <td className="py-3 px-3">
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => handleToggleStudent(student.studentId)}
-                          className="rounded text-indigo-600"
-                        />
-                      </td>
-                      <td className="py-3 px-3 font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                        <User className="w-3.5 h-3.5 text-slate-400" />
+                {atRiskStudents.map((student) => (
+                  <tr
+                    key={`${student.courseId}-${student.studentId}`}
+                    className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                  >
+                    <td className="py-3 px-3 font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         <span>{student.studentName}</span>
-                      </td>
-                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
-                        {student.courseTitle}
-                      </td>
-                      <td className="py-3 px-3 font-bold tabular-nums text-rose-600">
-                        {student.currentAverage > 0 ? student.currentAverage : 'טרם נבדק'}
-                      </td>
-                      <td className="py-3 px-3 tabular-nums font-bold text-rose-700">
-                        {student.missedSubmissionsCount} מטלות
-                      </td>
-                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
-                        {student.warningReason}
-                      </td>
-                      <td className="py-3 px-3">
-                        {student.severity === 'high' ? (
-                          <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200 border border-rose-200 dark:border-rose-800 shadow-xs">
-                            רמת סיכון: גבוהה
-                          </span>
-                        ) : (
-                          <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-yellow-50 text-yellow-800 dark:bg-yellow-950/60 dark:text-yellow-200 border border-yellow-200 dark:border-yellow-800 shadow-xs">
-                            רמת סיכון: בינונית
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 text-end">
-                        <button
-                          onClick={() => handleOpenDraftForStudent(student)}
-                          className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-700 text-white text-[11px] font-bold transition-all shadow-sm flex items-center gap-1.5 ms-auto"
-                        >
-                          <Sparkles className="w-3 h-3" />
-                          <span>שלח הודעת עידוד</span>
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
+                      </div>
+                    </td>
+                    <td className="py-3 px-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                      {student.courseTitle}
+                    </td>
+                    <td className="py-3 px-3 font-bold tabular-nums text-rose-600 whitespace-nowrap">
+                      {student.currentAverage > 0 ? student.currentAverage : 'טרם נבדק'}
+                    </td>
+                    <td className="py-3 px-3 tabular-nums font-bold text-rose-700 whitespace-nowrap">
+                      {student.missedSubmissionsCount} מטלות
+                    </td>
+                    <td className="py-3 px-3 text-slate-600 dark:text-slate-300 break-words">
+                      {student.warningReason}
+                    </td>
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      {student.severity === 'high' ? (
+                        <span className="inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200 border border-rose-200 dark:border-rose-800 shadow-xs whitespace-nowrap">
+                          רמת סיכון: גבוהה
+                        </span>
+                      ) : (
+                        <span className="inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold bg-yellow-50 text-yellow-800 dark:bg-yellow-950/60 dark:text-yellow-200 border border-yellow-200 dark:border-yellow-800 shadow-xs whitespace-nowrap">
+                          רמת סיכון: בינונית
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-3 text-end whitespace-nowrap">
+                      <button
+                        onClick={() => handleOpenDraftForStudent(student)}
+                        className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-700 text-white text-[11px] font-bold transition-all shadow-sm inline-flex items-center gap-1.5 whitespace-nowrap ms-auto"
+                      >
+                        <Sparkles className="w-3 h-3 shrink-0" />
+                        <span>שלח הודעת עידוד</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
