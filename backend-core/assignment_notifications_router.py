@@ -1,11 +1,13 @@
-"""Assignment-published notifications & email broadcast router (Story 7.8 / #232).
+"""Assignment-published notifications & email broadcast router (Story 7.8 / #232 & 4.2 / #289).
 
 Isolated from notifications_router.py to avoid merge conflicts.
 """
 
+from datetime import datetime, timedelta, timezone
 import logging
 import os
 from typing import Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, field_validator
@@ -17,6 +19,37 @@ from rbac import require_lecturer
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
+
+_FALLBACK_ISRAEL_TZ = timezone(timedelta(hours=2))
+
+
+def _get_israel_tz():
+    try:
+        return ZoneInfo("Asia/Jerusalem")
+    except ZoneInfoNotFoundError:
+        return _FALLBACK_ISRAEL_TZ
+
+
+def format_due_date_clean(raw_due_date: Optional[str]) -> Optional[str]:
+    """Format an ISO due_date string cleanly as numeric 'DD/MM/YYYY HH:MM'.
+
+    Converts timezone-aware timestamps to Israel time (with safe UTC+2 fallback
+    when tzdata is absent on Windows) and returns None for missing/invalid values
+    without raising.
+    """
+    cleaned = (raw_due_date or "").strip()
+    if not cleaned:
+        return None
+    try:
+        normalized = cleaned[:-1] + "+00:00" if cleaned.endswith(("Z", "z")) else cleaned
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        logger.warning("Unable to parse due_date %r; omitting formatted due_date", raw_due_date)
+        return None
+
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(_get_israel_tz())
+    return parsed.strftime("%d/%m/%Y %H:%M")
 
 
 class AssignmentPublishedPayload(BaseModel):
@@ -47,6 +80,43 @@ def get_supabase() -> Client:
     return create_client(url, key)
 
 
+def _resolve_course_label(
+    supabase: Client,
+    course_id: str,
+    provided_name: Optional[str],
+) -> str:
+    """Return provided course_name if given, otherwise look up public.courses safely."""
+    explicit = (provided_name or "").strip()
+    if explicit:
+        return explicit
+
+    try:
+        res = (
+            supabase.table("courses")
+            .select("code, title")
+            .eq("id", course_id)
+            .limit(1)
+            .execute()
+        )
+        rows = res.data or []
+        if rows and isinstance(rows[0], dict):
+            title = str(rows[0].get("title") or "").strip()
+            code = str(rows[0].get("code") or "").strip()
+            if title and code and code.lower() not in title.lower():
+                return f"{title} ({code})"
+            if title:
+                return title
+            if code:
+                return code
+    except Exception as exc:
+        logger.warning(
+            "Unable to look up course name for course_id=%s (%s); proceeding without course label",
+            course_id,
+            exc,
+        )
+    return ""
+
+
 def _extract_enrolled_student_ids(enrollment_rows: list[dict]) -> list[str]:
     """Extract unique student IDs from enrollments(course_id, user_id, role).
 
@@ -68,8 +138,11 @@ def _extract_enrolled_student_ids(enrollment_rows: list[dict]) -> list[str]:
     return student_ids
 
 
-def _build_notification_content(payload: AssignmentPublishedPayload) -> tuple[str, str, str]:
-    course_label = (payload.course_name or "").strip()
+def _build_notification_content(
+    payload: AssignmentPublishedPayload,
+    resolved_course_label: str = "",
+) -> tuple[str, str, str]:
+    course_label = (resolved_course_label or payload.course_name or "").strip()
     if course_label:
         title = f"מטלה חדשה בקורס {course_label}: {payload.assignment_title}"
     else:
@@ -78,8 +151,10 @@ def _build_notification_content(payload: AssignmentPublishedPayload) -> tuple[st
     parts = [f'פורסמה מטלה חדשה: "{payload.assignment_title}"']
     if course_label:
         parts.append(f"בקורס {course_label}")
-    if payload.due_date and payload.due_date.strip():
-        parts.append(f"(מועד הגשה: {payload.due_date.strip()})")
+
+    formatted_due = format_due_date_clean(payload.due_date)
+    if formatted_due:
+        parts.append(f"(מועד הגשה: {formatted_due})")
     message = " ".join(parts) + "."
 
     email_body = (
@@ -208,8 +283,13 @@ def notify_assignment_published(
             exc,
         )
 
-    # 4. Create in-app notifications and send emails to opted-in students
-    title, message, email_body = _build_notification_content(payload)
+    # 4. Resolve course label (when omitted by trigger) and build clean notification content
+    resolved_course_label = _resolve_course_label(
+        supabase,
+        payload.course_id,
+        payload.course_name,
+    )
+    title, message, email_body = _build_notification_content(payload, resolved_course_label)
     link = f"/courses/{payload.course_id}"
 
     notifications_created = 0
