@@ -1,4 +1,4 @@
-"""Analytics Router (Team 4 - Story #7: At-risk students, Story #37: Personal progress, Story #39: Anonymous class comparison)."""
+"""Analytics Router (Team 4 - Story #7: At-risk students, Story #37: Personal progress, Story #39: Anonymous class comparison, Story #309: Live Supabase course analytics)."""
 import os
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -47,23 +47,126 @@ def _extract_submission_grade(
         return None
 
 
+def _fetch_courses_safe(
+    supabase: Client,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Fetch courses metadata safely (returns empty maps if table is unavailable/blocked)."""
+    by_id: dict[str, dict[str, Any]] = {}
+    by_code: dict[str, dict[str, Any]] = {}
+    try:
+        res = (
+            supabase.table("courses")
+            .select("id, code, title, lecturer_id")
+            .execute()
+        )
+        for row in res.data or []:
+            cid = str(row.get("id") or "").strip()
+            code = str(row.get("code") or "").strip()
+            if cid:
+                by_id[cid.lower()] = row
+            if code:
+                by_code[code.lower()] = row
+    except Exception as e:
+        print(f"Warning: unable to fetch courses metadata: {e}")
+    return by_id, by_code
+
+
+def _fetch_enrollments_safe(supabase: Client) -> list[dict[str, Any]]:
+    """Fetch course enrollments safely (returns empty list if table is unavailable/blocked)."""
+    try:
+        res = (
+            supabase.table("enrollments")
+            .select("course_id, user_id")
+            .execute()
+        )
+        return res.data or []
+    except Exception as e:
+        print(f"Warning: unable to fetch enrollments: {e}")
+        return []
+
+
+def _resolve_course_keys(
+    identifier: Optional[str],
+    courses_by_id: dict[str, dict[str, Any]],
+    courses_by_code: dict[str, dict[str, Any]],
+) -> set[str]:
+    """Return all lowercase identifiers (id and code) referring to the same course."""
+    cleaned = str(identifier or "").strip().lower()
+    if not cleaned:
+        return set()
+    keys = {cleaned}
+    matched = courses_by_id.get(cleaned) or courses_by_code.get(cleaned)
+    if matched:
+        cid = str(matched.get("id") or "").strip().lower()
+        code = str(matched.get("code") or "").strip().lower()
+        if cid:
+            keys.add(cid)
+        if code:
+            keys.add(code)
+    return keys
+
+
+def _course_matches(
+    record_course_id: Optional[str],
+    target_course_id: Optional[str],
+    courses_by_id: dict[str, dict[str, Any]],
+    courses_by_code: dict[str, dict[str, Any]],
+) -> bool:
+    if not target_course_id:
+        return True
+    rec_keys = _resolve_course_keys(record_course_id, courses_by_id, courses_by_code)
+    target_keys = _resolve_course_keys(target_course_id, courses_by_id, courses_by_code)
+    return bool(rec_keys and target_keys and (rec_keys & target_keys))
+
+
+def _format_course_label(
+    course_id: Optional[str],
+    courses_by_id: dict[str, dict[str, Any]],
+    courses_by_code: dict[str, dict[str, Any]],
+) -> Optional[str]:
+    cleaned = str(course_id or "").strip().lower()
+    if not cleaned:
+        return None
+    matched = courses_by_id.get(cleaned) or courses_by_code.get(cleaned)
+    if not matched:
+        return None
+    code = str(matched.get("code") or "").strip()
+    title = str(matched.get("title") or "").strip()
+    if code and title:
+        return f"{code} - {title}"
+    return title or code or None
+
+
 def _filter_assignments_for_student(
     assignments: list[dict[str, Any]],
     student_id: str,
     course_id: Optional[str] = None,
+    allowed_course_keys: Optional[set[str]] = None,
+    courses_by_id: Optional[dict[str, dict[str, Any]]] = None,
+    courses_by_code: Optional[dict[str, dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
-    """
-    # TODO (Team 2 schema): Filter by student enrollments once Team 2 adds
-    # 'courses' and 'enrollments' tables in Supabase.
-    """
-    del student_id  # Reserved for upcoming enrollments table lookup
+    """Filter published assignments for a student, honoring enrollments when available."""
+    del student_id
+    c_by_id = courses_by_id or {}
+    c_by_code = courses_by_code or {}
+
     published = [
         a
         for a in assignments
         if (a.get("status") or "published").strip().lower() == "published"
     ]
+    if allowed_course_keys is not None:
+        published = [
+            a
+            for a in published
+            if _resolve_course_keys(a.get("course_id"), c_by_id, c_by_code) & allowed_course_keys
+        ]
     if course_id:
-        return [a for a in published if a.get("course_id") == course_id]
+        return [
+            a
+            for a in published
+            if _course_matches(a.get("course_id"), course_id, c_by_id, c_by_code)
+        ]
     return published
 
 
@@ -207,6 +310,20 @@ async def get_at_risk_students(
             f"{e}"
         )
 
+    courses_by_id, courses_by_code = _fetch_courses_safe(supabase)
+    enrollments = _fetch_enrollments_safe(supabase)
+    has_enrollments = len(enrollments) > 0
+
+    enrolled_keys_by_user: dict[str, set[str]] = {}
+    if has_enrollments:
+        for row in enrollments:
+            uid = row.get("user_id")
+            cid = row.get("course_id")
+            if uid and cid:
+                enrolled_keys_by_user.setdefault(uid, set()).update(
+                    _resolve_course_keys(cid, courses_by_id, courses_by_code)
+                )
+
     students = [
         u for u in users if (u.get("role") or "").strip().lower() == "student"
     ]
@@ -220,19 +337,44 @@ async def get_at_risk_students(
         if not student_id:
             continue
 
+        all_student_subs = [
+            s for s in submissions if s.get("student_id") == student_id
+        ]
+
+        allowed_course_keys: Optional[set[str]] = None
+        if has_enrollments:
+            allowed_course_keys = set(enrolled_keys_by_user.get(student_id, set()))
+            for sub in all_student_subs:
+                linked = assignment_by_id.get(sub.get("assignment_id"))
+                if linked and linked.get("course_id"):
+                    allowed_course_keys.update(
+                        _resolve_course_keys(
+                            linked.get("course_id"), courses_by_id, courses_by_code
+                        )
+                    )
+            if not allowed_course_keys:
+                continue
+
         relevant_assignments = _filter_assignments_for_student(
-            assignments, student_id, normalized_course_id
+            assignments,
+            student_id,
+            normalized_course_id,
+            allowed_course_keys=allowed_course_keys,
+            courses_by_id=courses_by_id,
+            courses_by_code=courses_by_code,
         )
         relevant_assignment_ids = {
             a.get("id") for a in relevant_assignments if a.get("id")
         }
 
+        if has_enrollments and not relevant_assignment_ids:
+            continue
+
         student_submissions = [
             s
-            for s in submissions
-            if s.get("student_id") == student_id
-            and (
-                normalized_course_id is None
+            for s in all_student_subs
+            if (
+                (normalized_course_id is None and not has_enrollments)
                 or s.get("assignment_id") in relevant_assignment_ids
             )
         ]
@@ -299,6 +441,9 @@ async def get_at_risk_students(
         primary_course_id = normalized_course_id or (
             sorted_courses[0] if sorted_courses else None
         )
+        course_title = _format_course_label(
+            primary_course_id, courses_by_id, courses_by_code
+        )
 
         at_risk_students.append(
             {
@@ -309,12 +454,244 @@ async def get_at_risk_students(
                 "missed_assignments_count": missed_assignments_count,
                 "risk_reasons": risk_reasons,
                 "course_id": primary_course_id,
+                "course_title": course_title,
                 "courses": sorted_courses,
                 "severity": severity,
             }
         )
 
     return at_risk_students
+
+
+@router.get("/course/{course_id}")
+async def get_course_analytics(
+    course_id: str,
+    assignment_id: Optional[str] = None,
+    current_user: dict = Depends(require_lecturer),
+):
+    """
+    Story #309 (4.3): Return real Supabase KPIs, grade histogram, and submission trends
+    for a lecturer's course (no local/demo fallback).
+    """
+    del current_user  # Enforced via rbac.require_lecturer (lecturer/admin)
+
+    normalized_course_id = (course_id or "").strip()
+    if not normalized_course_id:
+        raise HTTPException(status_code=400, detail="חסר מזהה קורס")
+
+    normalized_assignment_id = (
+        assignment_id.strip()
+        if assignment_id and assignment_id.strip() and assignment_id.strip().lower() != "all"
+        else None
+    )
+
+    try:
+        supabase = get_supabase()
+        assignments_res = supabase.table("assignments").select("*").execute()
+        submissions_res = supabase.table("submissions").select("*").execute()
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"Database error (GET /analytics/course/{normalized_course_id}): {e}")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to fetch course analytics data from Supabase",
+        )
+
+    all_assignments = assignments_res.data or []
+    all_submissions = submissions_res.data or []
+
+    grades_by_submission_id: dict[str, float] = {}
+    try:
+        grades_res = (
+            supabase.table("submission_grades")
+            .select("submission_id, grade")
+            .execute()
+        )
+        for grade_row in grades_res.data or []:
+            sub_id = grade_row.get("submission_id")
+            raw_grade = grade_row.get("grade")
+            if sub_id and raw_grade is not None:
+                try:
+                    grades_by_submission_id[sub_id] = float(raw_grade)
+                except (TypeError, ValueError):
+                    continue
+    except Exception as e:
+        print(
+            "Warning: unable to fetch submission_grades for course analytics: "
+            f"{e}"
+        )
+
+    courses_by_id, courses_by_code = _fetch_courses_safe(supabase)
+    enrollments = _fetch_enrollments_safe(supabase)
+
+    student_user_ids: set[str] = set()
+    try:
+        users_res = supabase.table("users").select("id, role").execute()
+        for u in users_res.data or []:
+            if (u.get("role") or "").strip().lower() == "student" and u.get("id"):
+                student_user_ids.add(u["id"])
+    except Exception as e:
+        print(f"Warning: unable to fetch users for enrollment role filter: {e}")
+
+    course_assignments = [
+        a
+        for a in all_assignments
+        if (a.get("status") or "published").strip().lower() == "published"
+        and _course_matches(
+            a.get("course_id"), normalized_course_id, courses_by_id, courses_by_code
+        )
+    ]
+    course_assignments.sort(key=lambda a: (a.get("due_date") or "", a.get("title") or ""))
+
+    course_assignment_ids = {a.get("id") for a in course_assignments if a.get("id")}
+
+    if normalized_assignment_id:
+        target_assignments = [
+            a for a in course_assignments if a.get("id") == normalized_assignment_id
+        ]
+    else:
+        target_assignments = course_assignments
+    target_assignment_ids = {a.get("id") for a in target_assignments if a.get("id")}
+
+    # Determine real enrolled students count for this course
+    enrolled_ids = {
+        row["user_id"]
+        for row in enrollments
+        if row.get("user_id")
+        and _course_matches(
+            row.get("course_id"), normalized_course_id, courses_by_id, courses_by_code
+        )
+    }
+    if student_user_ids and enrolled_ids:
+        enrolled_student_ids = enrolled_ids & student_user_ids
+    else:
+        enrolled_student_ids = enrolled_ids
+
+    # Deduplicate latest submission per (assignment_id, student_id) across the course
+    latest_course_subs: dict[tuple[str, str], dict[str, Any]] = {}
+    for sub in all_submissions:
+        a_id = sub.get("assignment_id")
+        s_id = sub.get("student_id")
+        if not a_id or not s_id or a_id not in course_assignment_ids:
+            continue
+        if (sub.get("status") or "submitted").strip().lower() == "not_submitted":
+            continue
+        key = (a_id, s_id)
+        existing = latest_course_subs.get(key)
+        if existing is None:
+            latest_course_subs[key] = sub
+            continue
+        new_grade = _extract_submission_grade(sub, grades_by_submission_id)
+        old_grade = _extract_submission_grade(existing, grades_by_submission_id)
+        if new_grade is not None and old_grade is None:
+            latest_course_subs[key] = sub
+        elif (sub.get("submitted_at") or "") >= (existing.get("submitted_at") or ""):
+            latest_course_subs[key] = sub
+
+    if not enrolled_student_ids:
+        enrolled_student_ids = {s_id for (_, s_id) in latest_course_subs.keys()}
+
+    enrolled_students_count = len(enrolled_student_ids)
+
+    filtered_subs = [
+        sub
+        for (a_id, _), sub in latest_course_subs.items()
+        if a_id in target_assignment_ids
+    ]
+
+    grades = sorted(
+        grade
+        for sub in filtered_subs
+        if (grade := _extract_submission_grade(sub, grades_by_submission_id)) is not None
+    )
+
+    has_graded_data = len(grades) > 0
+    class_average: Optional[float] = (
+        round(sum(grades) / len(grades), 2) if has_graded_data else None
+    )
+    class_median: Optional[float] = None
+    if has_graded_data:
+        mid = len(grades) // 2
+        if len(grades) % 2 == 1:
+            class_median = round(grades[mid], 2)
+        else:
+            class_median = round((grades[mid - 1] + grades[mid]) / 2, 2)
+
+    total_possible = enrolled_students_count * len(target_assignments)
+    submission_rate_percent = (
+        min(100.0, round((len(filtered_subs) / total_possible) * 100, 1))
+        if total_possible > 0
+        else 0.0
+    )
+
+    bins = [
+        ("0-59", 0.0, 59.9999),
+        ("60-69", 60.0, 69.9999),
+        ("70-79", 70.0, 79.9999),
+        ("80-89", 80.0, 89.9999),
+        ("90-100", 90.0, 100.0),
+    ]
+    histogram = [
+        {
+            "range": label,
+            "count": sum(1 for g in grades if low <= g <= high),
+        }
+        for label, low, high in bins
+    ]
+
+    # Build real submission trend per published assignment when at least one submission exists
+    weekly_submission_trends: list[dict[str, Any]] = []
+    if latest_course_subs and course_assignments:
+        counts_by_assignment: dict[str, int] = {}
+        for a_id, _ in latest_course_subs.keys():
+            counts_by_assignment[a_id] = counts_by_assignment.get(a_id, 0) + 1
+        for a in course_assignments:
+            a_id = a.get("id")
+            if not a_id:
+                continue
+            raw_title = str(a.get("title") or a_id).strip()
+            short_label = raw_title if len(raw_title) <= 18 else f"{raw_title[:16]}..."
+            weekly_submission_trends.append(
+                {
+                    "week": short_label,
+                    "count": counts_by_assignment.get(a_id, 0),
+                    "total_expected": enrolled_students_count,
+                }
+            )
+
+    matched_course = (
+        courses_by_id.get(normalized_course_id.lower())
+        or courses_by_code.get(normalized_course_id.lower())
+    )
+
+    return {
+        "course_id": normalized_course_id,
+        "course_code": matched_course.get("code") if matched_course else None,
+        "course_title": _format_course_label(
+            normalized_course_id, courses_by_id, courses_by_code
+        )
+        or normalized_course_id,
+        "assignment_id": normalized_assignment_id,
+        "enrolled_students_count": enrolled_students_count,
+        "class_average": class_average,
+        "class_median": class_median,
+        "graded_submissions_count": len(grades),
+        "submissions_count": len(filtered_subs),
+        "submission_rate_percent": submission_rate_percent,
+        "has_graded_data": has_graded_data,
+        "histogram": histogram,
+        "weekly_submission_trends": weekly_submission_trends,
+        "assignments": [
+            {
+                "id": a["id"],
+                "title": a.get("title") or a["id"],
+                "due_date": a.get("due_date"),
+            }
+            for a in course_assignments
+            if a.get("id")
+        ],
+    }
 
 
 @router.get("/me/progress")
@@ -360,9 +737,37 @@ async def get_my_progress(
         s for s in (submissions_res.data or []) if s.get("student_id") == student_id
     ]
     published_grades, unpublished_ids = _fetch_published_grades(supabase)
+    courses_by_id, courses_by_code = _fetch_courses_safe(supabase)
+    enrollments = _fetch_enrollments_safe(supabase)
+
+    allowed_course_keys: Optional[set[str]] = None
+    user_role = (current_user.get("role") or "").strip().lower()
+    if enrollments and user_role == "student":
+        allowed_course_keys = set()
+        for row in enrollments:
+            if row.get("user_id") == student_id and row.get("course_id"):
+                allowed_course_keys.update(
+                    _resolve_course_keys(
+                        row.get("course_id"), courses_by_id, courses_by_code
+                    )
+                )
+        assignment_by_id = {a.get("id"): a for a in all_assignments if a.get("id")}
+        for sub in student_submissions:
+            linked = assignment_by_id.get(sub.get("assignment_id"))
+            if linked and linked.get("course_id"):
+                allowed_course_keys.update(
+                    _resolve_course_keys(
+                        linked.get("course_id"), courses_by_id, courses_by_code
+                    )
+                )
 
     all_published_assignments = _filter_assignments_for_student(
-        all_assignments, student_id, course_id=None
+        all_assignments,
+        student_id,
+        course_id=None,
+        allowed_course_keys=allowed_course_keys,
+        courses_by_id=courses_by_id,
+        courses_by_code=courses_by_code,
     )
     available_courses = sorted(
         {
@@ -373,7 +778,13 @@ async def get_my_progress(
     )
 
     relevant_assignments = (
-        [a for a in all_published_assignments if a.get("course_id") == normalized_course_id]
+        [
+            a
+            for a in all_published_assignments
+            if _course_matches(
+                a.get("course_id"), normalized_course_id, courses_by_id, courses_by_code
+            )
+        ]
         if normalized_course_id
         else all_published_assignments
     )
@@ -564,9 +975,38 @@ async def get_my_class_comparison(
     all_assignments = assignments_res.data or []
     all_submissions = submissions_res.data or []
     published_grades, unpublished_ids = _fetch_published_grades(supabase)
+    courses_by_id, courses_by_code = _fetch_courses_safe(supabase)
+    enrollments = _fetch_enrollments_safe(supabase)
+
+    allowed_course_keys: Optional[set[str]] = None
+    user_role = (current_user.get("role") or "").strip().lower()
+    if enrollments and user_role == "student":
+        allowed_course_keys = set()
+        for row in enrollments:
+            if row.get("user_id") == student_id and row.get("course_id"):
+                allowed_course_keys.update(
+                    _resolve_course_keys(
+                        row.get("course_id"), courses_by_id, courses_by_code
+                    )
+                )
+        assignment_by_id = {a.get("id"): a for a in all_assignments if a.get("id")}
+        for sub in all_submissions:
+            if sub.get("student_id") == student_id:
+                linked = assignment_by_id.get(sub.get("assignment_id"))
+                if linked and linked.get("course_id"):
+                    allowed_course_keys.update(
+                        _resolve_course_keys(
+                            linked.get("course_id"), courses_by_id, courses_by_code
+                        )
+                    )
 
     all_published_assignments = _filter_assignments_for_student(
-        all_assignments, student_id, course_id=None
+        all_assignments,
+        student_id,
+        course_id=None,
+        allowed_course_keys=allowed_course_keys,
+        courses_by_id=courses_by_id,
+        courses_by_code=courses_by_code,
     )
     available_courses = sorted(
         {
@@ -577,7 +1017,13 @@ async def get_my_class_comparison(
     )
 
     relevant_assignments = (
-        [a for a in all_published_assignments if a.get("course_id") == normalized_course_id]
+        [
+            a
+            for a in all_published_assignments
+            if _course_matches(
+                a.get("course_id"), normalized_course_id, courses_by_id, courses_by_code
+            )
+        ]
         if normalized_course_id
         else all_published_assignments
     )

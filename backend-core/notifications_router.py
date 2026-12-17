@@ -153,7 +153,10 @@ async def send_encouragement_notification(
             detail="אין הרשאה לבצע פעולה זו",
         )
 
-    link = (payload.link or "").strip() or (
+    raw_link = (payload.link or "").strip()
+    if raw_link in {"/courses", "/courses/"}:
+        raw_link = ""
+    link = raw_link or (
         f"/courses/{payload.course_id.strip()}"
         if payload.course_id and payload.course_id.strip()
         else None

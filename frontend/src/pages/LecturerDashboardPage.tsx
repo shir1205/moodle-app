@@ -7,10 +7,13 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { CourseService } from '../services/courseService';
-import { AssignmentService } from '../services/assignmentService';
-import { AnalyticsService } from '../services/analyticsService';
+import {
+  AnalyticsService,
+  CourseAnalyticsResponse,
+} from '../services/analyticsService';
 import { AiService } from '../services/aiService';
 import { AI_CONFIG } from '../config/constants';
+import { Course } from '../types';
 import { EmptyState } from '../components/common/EmptyState';
 import {
   BarChart,
@@ -32,19 +35,22 @@ import {
   BookOpen,
   Filter,
   Loader2,
-  Info,
   RefreshCw,
 } from 'lucide-react';
 
 export const LecturerDashboardPage: React.FC = () => {
-  const { currentUser } = useAuth();
-  const lecturerId = currentUser?.id || '';
-  const courses = CourseService.getCoursesForUser(lecturerId, 'lecturer', currentUser?.assignedCourseIds || []);
+  const { currentUser, role } = useAuth();
 
-  const [selectedCourseId, setSelectedCourseId] = useState<string>(
-    courses.length > 0 ? courses[0].id : ''
-  );
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [coursesLoading, setCoursesLoading] = useState<boolean>(true);
+  const [coursesError, setCoursesError] = useState<string | null>(null);
+  const [selectedCourseId, setSelectedCourseId] = useState<string>('');
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string>('all');
+
+  // Live course analytics from backend-core (GET /analytics/course/{course_id})
+  const [analytics, setAnalytics] = useState<CourseAnalyticsResponse | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState<boolean>(false);
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
 
   // Live at-risk count from backend-core (GET /analytics/at-risk)
   const [atRiskCount, setAtRiskCount] = useState<number | null>(null);
@@ -56,14 +62,69 @@ export const LecturerDashboardPage: React.FC = () => {
   const [insightsError, setInsightsError] = useState<string | null>(null);
   const [insightsLoading, setInsightsLoading] = useState<boolean>(false);
 
-  const selectedCourse = CourseService.getCourseById(selectedCourseId);
-  const assignments = AssignmentService.getAssignments(selectedCourseId);
-  const analytics = AnalyticsService.getCourseAnalytics(selectedCourseId, selectedAssignmentId);
+  const loadCourses = useCallback(async (signal?: AbortSignal) => {
+    setCoursesLoading(true);
+    setCoursesError(null);
+    try {
+      const fetched = await CourseService.fetchMyCoursesFromApi(signal);
+      setCourses(fetched);
+      setSelectedCourseId((prev) => {
+        if (prev && fetched.some((c) => c.id === prev)) return prev;
+        return fetched.length > 0 ? fetched[0].id : '';
+      });
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        setCoursesError(err?.message || 'לא ניתן לטעון את הקורסים מהשרת כרגע.');
+        setCourses([]);
+        setSelectedCourseId('');
+      }
+    } finally {
+      if (!signal?.aborted) {
+        setCoursesLoading(false);
+      }
+    }
+  }, []);
 
-  const hasGradedData = analytics.histogram.some((bin) => bin.count > 0);
-  const hasTrendsData = analytics.weeklySubmissionTrends.length > 0;
+  useEffect(() => {
+    const controller = new AbortController();
+    loadCourses(controller.signal);
+    return () => controller.abort();
+  }, [currentUser?.id, role, loadCourses]);
+
+  const loadCourseAnalytics = useCallback(async () => {
+    if (coursesLoading) return;
+    if (!selectedCourseId) {
+      setAnalytics(null);
+      setAnalyticsLoading(false);
+      setAnalyticsError(null);
+      return;
+    }
+    setAnalyticsLoading(true);
+    setAnalyticsError(null);
+    try {
+      const data = await AnalyticsService.fetchCourseAnalytics(
+        selectedCourseId,
+        selectedAssignmentId
+      );
+      setAnalytics(data);
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'לא ניתן לטעון את נתוני האנליטיקה של הקורס מהשרת';
+      setAnalyticsError(message);
+      setAnalytics(null);
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  }, [selectedCourseId, selectedAssignmentId, coursesLoading]);
+
+  useEffect(() => {
+    loadCourseAnalytics();
+  }, [loadCourseAnalytics]);
 
   const loadAtRiskCount = useCallback(async () => {
+    if (coursesLoading) return;
     if (!selectedCourseId) {
       setAtRiskCount(0);
       setAtRiskLoading(false);
@@ -85,14 +146,19 @@ export const LecturerDashboardPage: React.FC = () => {
     } finally {
       setAtRiskLoading(false);
     }
-  }, [selectedCourseId]);
+  }, [selectedCourseId, coursesLoading]);
 
   useEffect(() => {
     loadAtRiskCount();
   }, [loadAtRiskCount]);
 
+  const selectedCourse = courses.find((c) => c.id === selectedCourseId);
+  const assignments = analytics?.assignments ?? [];
+  const hasGradedData = Boolean(analytics?.has_graded_data);
+  const hasTrendsData = (analytics?.weekly_submission_trends?.length ?? 0) > 0;
+
   const handleGenerateClassInsights = async () => {
-    if (!selectedCourse) return;
+    if (!selectedCourse || !analytics) return;
     setInsightsLoading(true);
     setClassInsights('');
     setInsightsError(null);
@@ -104,9 +170,9 @@ export const LecturerDashboardPage: React.FC = () => {
     try {
       const res = await AiService.getClassInsights({
         courseTitle: selectedCourse.title,
-        classAverage: analytics.classAverage,
-        classMedian: analytics.classMedian,
-        submissionRatePercent: analytics.submissionRatePercent,
+        classAverage: analytics.class_average ?? 0,
+        classMedian: analytics.class_median ?? 0,
+        submissionRatePercent: analytics.submission_rate_percent,
         atRiskCount: atRiskCount ?? 0,
         histogramSummary,
       });
@@ -121,6 +187,36 @@ export const LecturerDashboardPage: React.FC = () => {
       setInsightsLoading(false);
     }
   };
+
+  if (coursesLoading) {
+    return (
+      <div className="max-w-4xl mx-auto py-12 flex flex-col items-center justify-center gap-3 text-slate-500">
+        <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
+        <span className="text-sm font-medium">טוען את הקורסים ונתוני הדאשבורד מהשרת...</span>
+      </div>
+    );
+  }
+
+  if (coursesError) {
+    return (
+      <div className="max-w-4xl mx-auto py-8">
+        <div className="p-6 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-rose-900 dark:text-rose-200">
+          <div className="flex items-center gap-3">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+            <span className="text-sm font-medium">{coursesError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => loadCourses()}
+            className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>נסה שוב</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (courses.length === 0) {
     return (
@@ -192,25 +288,43 @@ export const LecturerDashboardPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Transparent data source notice */}
-      <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
-        <Info className="w-4 h-4 text-indigo-500 shrink-0" />
-        <span>
-          מונה הסטודנטים בסיכון נטען בזמן אמת מהשרת; סטטיסטיקות הקורס הרוחביות מוצגות מהנתונים המקומיים עד לחיבור נקודת קצה ייעודית בשרת.
-        </span>
-      </div>
+      {/* Analytics Error Banner */}
+      {analyticsError && (
+        <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-rose-900 dark:text-rose-200">
+          <div className="flex items-center gap-2.5 text-xs sm:text-sm font-medium">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{analyticsError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={loadCourseAnalytics}
+            className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>נסה שוב</span>
+          </button>
+        </div>
+      )}
 
-      {/* 4 KPI Cards (Scenario 5) */}
+      {/* 4 KPI Cards (Live from Supabase) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Class Average */}
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div>
             <div className="text-xs text-slate-500 font-semibold mb-1">ממוצע כיתתי</div>
             <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
-              {hasGradedData ? analytics.classAverage : '—'}
+              {analyticsLoading
+                ? '...'
+                : hasGradedData && analytics?.class_average !== null
+                ? analytics?.class_average
+                : '—'}
             </div>
             <div className="text-[11px] text-slate-400 mt-0.5">
-              {hasGradedData ? 'סולם ציונים מתוך 100' : 'אין עדיין ציונים'}
+              {analyticsLoading
+                ? 'טוען מהשרת...'
+                : hasGradedData
+                ? 'סולם ציונים מתוך 100'
+                : 'אין עדיין ציונים'}
             </div>
           </div>
           <div className="w-11 h-11 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 flex items-center justify-center">
@@ -223,10 +337,18 @@ export const LecturerDashboardPage: React.FC = () => {
           <div>
             <div className="text-xs text-slate-500 font-semibold mb-1">חציון ציונים</div>
             <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
-              {hasGradedData ? analytics.classMedian : '—'}
+              {analyticsLoading
+                ? '...'
+                : hasGradedData && analytics?.class_median !== null
+                ? analytics?.class_median
+                : '—'}
             </div>
             <div className="text-[11px] text-slate-400 mt-0.5">
-              {hasGradedData ? 'מדד מיקום מרכזי' : 'אין עדיין ציונים'}
+              {analyticsLoading
+                ? 'טוען מהשרת...'
+                : hasGradedData
+                ? 'מדד מיקום מרכזי'
+                : 'אין עדיין ציונים'}
             </div>
           </div>
           <div className="w-11 h-11 rounded-2xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 flex items-center justify-center">
@@ -239,11 +361,17 @@ export const LecturerDashboardPage: React.FC = () => {
           <div>
             <div className="text-xs text-slate-500 font-semibold mb-1">שיעור הגשות</div>
             <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
-              {analytics.enrolledStudentsCount > 0 ? `${analytics.submissionRatePercent}%` : '—'}
+              {analyticsLoading
+                ? '...'
+                : analytics && analytics.enrolled_students_count > 0
+                ? `${analytics.submission_rate_percent}%`
+                : '—'}
             </div>
             <div className="text-[11px] text-slate-400 mt-0.5">
-              {analytics.enrolledStudentsCount > 0
-                ? `מתוך ${analytics.enrolledStudentsCount} רשומים`
+              {analyticsLoading
+                ? 'טוען מהשרת...'
+                : analytics && analytics.enrolled_students_count > 0
+                ? `מתוך ${analytics.enrolled_students_count} רשומים`
                 : 'אין סטודנטים רשומים'}
             </div>
           </div>
@@ -338,7 +466,7 @@ export const LecturerDashboardPage: React.FC = () => {
 
           <button
             onClick={handleGenerateClassInsights}
-            disabled={insightsLoading}
+            disabled={insightsLoading || analyticsLoading || !analytics}
             className="px-4 py-2 bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-700 hover:to-indigo-600 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1.5 shrink-0 disabled:opacity-50"
           >
             {insightsLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
@@ -373,7 +501,12 @@ export const LecturerDashboardPage: React.FC = () => {
             התפלגות תלמידי הקורס בחלוקה לטווחי ציונים (0-59, 60-69, 70-79, 80-89, 90-100)
           </p>
 
-          {!hasGradedData ? (
+          {analyticsLoading ? (
+            <div className="h-60 flex items-center justify-center text-xs text-slate-400 gap-2">
+              <Loader2 className="w-5 h-5 animate-spin text-indigo-600" />
+              <span>טוען נתוני התפלגות...</span>
+            </div>
+          ) : !hasGradedData || !analytics ? (
             <div className="h-60 flex items-center justify-center rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500">
               אין עדיין ציונים להצגה בהתפלגות הקורס.
             </div>
@@ -400,26 +533,31 @@ export const LecturerDashboardPage: React.FC = () => {
           )}
         </div>
 
-        {/* Submission Trends Over Weeks */}
+        {/* Submission Trends Across Assignments */}
         <div className="min-w-0 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
           <h3 className="text-base font-bold text-slate-900 dark:text-white">
-            מגמת הגשות לאורך שבועות הסמסטר (Submission Trends)
+            מגמת הגשות לאורך מטלות הקורס (Submission Trends)
           </h3>
           <p className="text-xs text-slate-400">
-            מעקב אחר כמות ההגשות בפועל לעומת מספר הסטודנטים הרשומים
+            מעקב אחר כמות ההגשות בפועל בכל מטלה שפורסמה בקורס
           </p>
 
-          {!hasTrendsData ? (
+          {analyticsLoading ? (
+            <div className="h-60 flex items-center justify-center text-xs text-slate-400 gap-2">
+              <Loader2 className="w-5 h-5 animate-spin text-indigo-600" />
+              <span>טוען מגמת הגשות...</span>
+            </div>
+          ) : !hasTrendsData || !analytics ? (
             <div className="h-60 flex items-center justify-center rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500 text-center px-4">
-              אין נתוני מגמת הגשות שבועית זמינים מהשרת כרגע.
+              אין עדיין הגשות להצגה במגמת הקורס.
             </div>
           ) : (
             <div className="h-60 w-full pt-2">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={analytics.weeklySubmissionTrends} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
+                <LineChart data={analytics.weekly_submission_trends} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
                   <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
                   <XAxis dataKey="week" tick={{ fontSize: 11 }} />
-                  <YAxis domain={[0, 25]} tick={{ fontSize: 11 }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
                   <Tooltip
                     contentStyle={{
                       backgroundColor: '#0F172A',
