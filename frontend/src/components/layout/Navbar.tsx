@@ -29,6 +29,16 @@ export const Navbar: React.FC = () => {
 
   const [showForgotPasswordModal, setShowForgotPasswordModal] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [avatarBroken, setAvatarBroken] = useState(false);
+
+  const userInitials = (currentUser?.name || currentUser?.email || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join('')
+    .toUpperCase();
 
   const handleLogout = () => {
     logout();
@@ -89,7 +99,7 @@ export const Navbar: React.FC = () => {
   return (
     <>
       <header className="sticky top-0 z-40 w-full glass-header border-b border-slate-200/80 dark:border-slate-800 transition-colors">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6 sm:gap-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-5 xl:gap-8">
           {/* Zone 1: Brand title wordmark */}
           <div className="flex items-center gap-3 shrink-0">
             <Link
@@ -110,7 +120,7 @@ export const Navbar: React.FC = () => {
           </div>
 
           {/* Zone 2: Role navigation links (single line, no wrapping) */}
-          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
+          <nav className="hidden lg:flex items-center gap-3 xl:gap-6 text-xs xl:text-sm font-medium text-slate-600 dark:text-slate-300 min-w-0">
             {navLinks.map((link) => {
               const isActive = location.pathname === link.to;
               return (
@@ -164,16 +174,28 @@ export const Navbar: React.FC = () => {
                 {/* User Profile Avatar & Name */}
                 <Link
                   to="/profile"
-                  className="flex items-center gap-2 p-1 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors"
+                  className="flex items-center gap-2 p-1 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors min-w-0"
                   title="הפרופיל שלי"
                 >
-                  <img
-                    src={currentUser.avatarUrl || 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=64&q=80'}
-                    alt={currentUser.name}
-                    className="w-7 h-7 rounded-full object-cover border border-slate-200 dark:border-slate-700"
-                    referrerPolicy="no-referrer"
-                  />
-                  <span className="hidden xl:inline font-semibold">{currentUser.name}</span>
+                  {currentUser.avatarUrl && !avatarBroken ? (
+                    <img
+                      src={currentUser.avatarUrl}
+                      alt={currentUser.name}
+                      onError={() => setAvatarBroken(true)}
+                      className="w-7 h-7 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <div
+                      aria-hidden="true"
+                      className="w-7 h-7 rounded-full bg-indigo-100 dark:bg-indigo-900/70 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-700 flex items-center justify-center text-[11px] font-bold shrink-0"
+                    >
+                      {userInitials || <User className="w-3.5 h-3.5" />}
+                    </div>
+                  )}
+                  <span className="hidden xl:inline font-semibold truncate max-w-[140px]">
+                    {currentUser.name}
+                  </span>
                 </Link>
 
                 {/* Logout Button */}

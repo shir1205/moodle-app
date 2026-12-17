@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { AuthService } from '../services/authService';
@@ -40,11 +40,36 @@ import {
   Edit2,
 } from 'lucide-react';
 
+type AdminTab = 'control' | 'users' | 'audit';
+
+const resolveAdminTabFromPath = (pathname: string): AdminTab => {
+  if (pathname.endsWith('/users')) return 'users';
+  if (pathname.endsWith('/audit')) return 'audit';
+  return 'control';
+};
+
 export const AdminControlPage: React.FC = () => {
   const { currentUser, refreshUsers } = useAuth();
   const { showToast } = useToast();
+  const location = useLocation();
+  const navigate = useNavigate();
 
-  const [activeTab, setActiveTab] = useState<'control' | 'users' | 'audit'>('control');
+  const [activeTab, setActiveTab] = useState<AdminTab>(() =>
+    resolveAdminTabFromPath(location.pathname)
+  );
+
+  useEffect(() => {
+    setActiveTab(resolveAdminTabFromPath(location.pathname));
+  }, [location.pathname]);
+
+  const handleSelectTab = (tab: AdminTab) => {
+    setActiveTab(tab);
+    const targetPath =
+      tab === 'users' ? '/admin/users' : tab === 'audit' ? '/admin/audit' : '/admin/control';
+    if (location.pathname !== targetPath) {
+      navigate(targetPath);
+    }
+  };
 
   // System Settings state
   const [settings, setSettings] = useState<SystemSettings>(() =>
@@ -372,22 +397,22 @@ export const AdminControlPage: React.FC = () => {
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b border-slate-200 dark:border-slate-800 gap-4">
+      <div className="flex border-b border-slate-200 dark:border-slate-800 gap-4 overflow-x-auto">
         <button
-          onClick={() => setActiveTab('control')}
-          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 ${
+          onClick={() => handleSelectTab('control')}
+          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
             activeTab === 'control'
               ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
           <Activity className="w-4 h-4" />
-          <span>בקרת אנליטיקה והתראות (S4-T6)</span>
+          <span>בקרת אנליטיקה והתראות</span>
         </button>
 
         <button
-          onClick={() => setActiveTab('users')}
-          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 ${
+          onClick={() => handleSelectTab('users')}
+          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
             activeTab === 'users'
               ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
               : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -398,15 +423,15 @@ export const AdminControlPage: React.FC = () => {
         </button>
 
         <button
-          onClick={() => setActiveTab('audit')}
-          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 ${
+          onClick={() => handleSelectTab('audit')}
+          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
             activeTab === 'audit'
               ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
           <History className="w-4 h-4" />
-          <span>יומן ביקורת (Audit Log)</span>
+          <span>יומן פעולות</span>
         </button>
       </div>
 
@@ -518,31 +543,22 @@ export const AdminControlPage: React.FC = () => {
               </div>
             </form>
 
-            {/* SMTP Diagnostics */}
+            {/* Mail Delivery Configuration Status */}
             <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
               <div className="flex items-center gap-2">
                 <Server className="w-5 h-5 text-teal-600" />
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  בדיקת תקינות שרת דואר יוצא (SMTP Test)
+                  מצב שירות דואר יוצא (Resend / SMTP)
                 </h3>
               </div>
               <p className="text-xs text-slate-500">
-                בדיקת תקשורת עם שרת ה-SMTP לשליחת הודעות אימות, ציונים והתראות עידוד לסטודנטים.
+                שליחת הודעות דוא״ל להתראות מערכת מנוהלת בצד השרת דרך משתני סביבה מאובטחים בלבד.
               </p>
 
               <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>נתוני SMTP ובדיקת חיבור בזמן אמת אינם זמינים כרגע מהשרת.</span>
+                <span>נתוני ניטור דואר יוצא בזמן אמת אינם זמינים כרגע מהשרת.</span>
               </div>
-
-              <button
-                type="button"
-                disabled
-                className="w-full py-2.5 bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-bold rounded-xl flex items-center justify-center gap-2 cursor-not-allowed"
-              >
-                <Mail className="w-4 h-4" />
-                <span>בדיקת חיבור SMTP אינה זמינה בשרת כרגע</span>
-              </button>
             </div>
           </div>
 
