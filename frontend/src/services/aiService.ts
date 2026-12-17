@@ -203,14 +203,16 @@ export class AiService {
     topic: string,
     difficulty: 'easy' | 'medium' | 'hard',
     questionCount = AI_CONFIG.DEFAULT_PRACTICE_QUESTIONS_COUNT,
-    studiedUpTo?: string
-  ): Promise<{ quiz: PracticeQuiz; isFallback: boolean; warning?: string }> {
+    studiedUpTo?: string,
+    courseId?: string
+  ): Promise<{ quiz: PracticeQuiz; isFallback: boolean; warning?: string; notice?: string }> {
     const difficultyHe = { easy: 'קל', medium: 'בינוני', hard: 'קשה' }[difficulty];
     const res = await this.callAiBackend('/api/ai/generate-questions', {
       topic,
       difficulty: difficultyHe,
       count: Math.min(questionCount, 10),
       studied_up_to: studiedUpTo?.trim() || undefined,
+      course_id: courseId || undefined,
     });
 
     return {
@@ -236,9 +238,29 @@ export class AiService {
         ),
       },
       isFallback: false,
+      // Story 3.5: e.g. "the course has no materials yet" - questions still work, student is told why
+      notice: typeof res.notice === 'string' && res.notice ? res.notice : undefined,
     };
   }
-  
+
+  /**
+   * Story 3.5: titles of the course's real materials (Supabase), offered as "עד איפה למדתי" suggestions.
+   * Never throws: with no materials or on any error the field simply stays free text.
+   */
+  static async getPracticeScope(courseId: string): Promise<string[]> {
+    if (!courseId) return [];
+    try {
+      const response = await authFetch(
+        `${AI_CONFIG.AI_API_URL}/api/ai/practice-scope?course_id=${encodeURIComponent(courseId)}`
+      );
+      if (!response.ok) return [];
+      const data = await response.json();
+      return (data.materials || []).map((m: { title: string }) => m.title).filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
   /**
    * 4. Assignment Feedback with Mandatory Disclaimer
    */
