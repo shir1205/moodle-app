@@ -42,6 +42,10 @@ app.include_router(feedback_drafts_router)
 from practice_routes import router as practice_router  # noqa: E402
 
 app.include_router(practice_router)
+
+from course_sample_routes import router as course_sample_router  # noqa: E402
+
+app.include_router(course_sample_router)
 # מאפשר ל-Frontend (פורט 3000) לפנות לשירות
 _cors_origins = ["http://localhost:3000", "http://localhost:5173"]
 if os.getenv("FRONTEND_URL"):
