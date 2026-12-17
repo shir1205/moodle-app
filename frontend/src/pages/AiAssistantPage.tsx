@@ -215,6 +215,9 @@ export const AiAssistantPage: React.FC = () => {
   // 2. SUMMARY GENERATOR STATE
   const [summaryInput, setSummaryInput] = useState('');
   const [summaryLoading, setSummaryLoading] = useState(false);
+  // Story 3.2: sample text from the course's real materials
+  const [sampleLoading, setSampleLoading] = useState(false);
+  const [nextSampleId, setNextSampleId] = useState<string | undefined>(undefined);
   const [summaryResult, setSummaryResult] = useState<SummaryResult | null>(null);
   const [summaryNotice, setSummaryNotice] = useState('');
   const [summaryExpanded, setSummaryExpanded] = useState(false);
@@ -314,6 +317,35 @@ export const AiAssistantPage: React.FC = () => {
   };
 
   // Handle Summary Submit
+  // Story 3.2: paste a real material from the selected course (each click moves to the next one)
+  const handlePasteCourseSample = async () => {
+    if (!selectedCourseId || sampleLoading) {
+      if (!selectedCourseId) setSummaryNotice('יש לבחור קורס כדי להדביק דוגמה');
+      return;
+    }
+    setSampleLoading(true);
+    setSummaryNotice('');
+    try {
+      const sample = await AiService.getCourseSample(selectedCourseId, nextSampleId);
+      setSummaryInput(sample.text);
+      setNextSampleId(sample.nextMaterialId);
+      setSummaryNotice(
+        sample.source === 'file'
+          ? `הודבק תוכן מתוך: ${sample.title}`
+          : `לא ניתן היה לקרוא את הקובץ, ולכן הודבקו הכותרת והתיאור של: ${sample.title}`
+      );
+    } catch (err: any) {
+      setSummaryNotice(err?.message || AI_CONFIG.BUSY_FALLBACK_MESSAGE);
+    } finally {
+      setSampleLoading(false);
+    }
+  };
+
+  // a different course starts again from its first material
+  useEffect(() => {
+    setNextSampleId(undefined);
+  }, [selectedCourseId]);
+
   const handleSummarySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!summaryInput.trim() || summaryLoading) return;
@@ -632,11 +664,11 @@ export const AiAssistantPage: React.FC = () => {
               <div className="flex items-center justify-between">
                 <button
                   type="button"
-                  onClick={() =>
-                    setSummaryInput(`עץ חיפוש בינארי (BST) הוא מבנה נתונים מבוסס עץ בינארי שבו לכל צומת יש מפתח. לכל צומת x, כל המפתחות בתת-העץ השמאלי שלו קטנים ממנו, וכל המפתחות בתת-העץ הימני גדולים ממנו. תכונה זו מאפשרת חיפוש, מחיקה והכנסה בזמן O(h) כאשר h הוא גובה העץ. כאשר העץ מאוזן, הגובה הוא O(log n), אך במקרה הגרוע (כאשר המפתחות מוכנסים בסדר ממוין) הגובה מגיע ל-O(n) והעץ הופך לרשימה מקושרת.`)
-                  }
-                  className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
+                  onClick={handlePasteCourseSample}
+                  disabled={sampleLoading || !selectedCourseId}
+                  className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-50 flex items-center gap-1"
                 >
+                  {sampleLoading && <Loader2 className="w-3 h-3 animate-spin" />}
                   הדבק דוגמה מתוך הקורס
                 </button>
 

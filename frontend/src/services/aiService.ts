@@ -143,6 +143,26 @@ export class AiService {
   }
 
   /**
+   * Story 3.2: "הדבק דוגמה מתוך הקורס" – real text from a material the lecturer uploaded.
+   * Throws with a Hebrew message (e.g. no materials for the course) so the page can show it.
+   */
+  static async getCourseSample(
+    courseId: string,
+    materialId?: string
+  ): Promise<{ title: string; text: string; source: string; nextMaterialId?: string }> {
+    const res = await this.callAiBackend('/api/ai/course-sample', {
+      course_id: courseId,
+      material_id: materialId || undefined,
+    });
+    return {
+      title: res.title,
+      text: res.text,
+      source: res.source,
+      nextMaterialId: res.next_material_id || undefined,
+    };
+  }
+
+  /**
    * 2. Summary Generator
    */
   static async generateSummary(

@@ -34,8 +34,10 @@ def _client() -> genai.Client:
 
 
 def _model_chain() -> list[str]:
-    primary = os.environ.get("GOOGLE_AI_MODEL", "gemini-3.8-flash")
-    extra = os.environ.get("GOOGLE_AI_FALLBACK_MODELS", "gemini-3.5-flash-lite")
+    # המודל הראשי הוא אותו מודל מהיר שהצ'אט משתמש בו. gemini-3.8-flash איטי מדי לתקציב של
+    # 10 שניות: הוא "אכל" 8 שניות ולמודל הגיבוי נשארו 2, ולכן הסיכום נכשל תמיד.
+    primary = os.environ.get("GOOGLE_AI_MODEL", "gemini-3.5-flash-lite")
+    extra = os.environ.get("GOOGLE_AI_FALLBACK_MODELS", "")
     return [primary, *[m.strip() for m in extra.split(",") if m.strip()]]
 
 
