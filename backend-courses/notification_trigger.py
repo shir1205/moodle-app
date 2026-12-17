@@ -1,4 +1,4 @@
-"""Isolated HTTP trigger from backend-courses to backend-core (Story 7.8 / #232).
+"""Isolated HTTP trigger from backend-courses to backend-core (Story 7.8 / #232 & 4.2 / #289).
 
 Uses Python's built-in urllib.request (zero extra pip dependencies).
 Failures are logged cleanly and never fail assignment creation/publishing.
@@ -14,7 +14,26 @@ import urllib.request
 logger = logging.getLogger(__name__)
 
 DEFAULT_BACKEND_CORE_URL = "http://backend-core:8000"
-TRIGGER_TIMEOUT_SECONDS = 5
+DEFAULT_TRIGGER_TIMEOUT_SECONDS = 25
+
+
+def get_trigger_timeout_seconds() -> float:
+    """Read trigger HTTP timeout from NOTIFICATION_TRIGGER_TIMEOUT (default 25s for Render)."""
+    raw = os.getenv("NOTIFICATION_TRIGGER_TIMEOUT", "").strip()
+    if not raw:
+        return float(DEFAULT_TRIGGER_TIMEOUT_SECONDS)
+    try:
+        parsed = float(raw)
+        if parsed > 0:
+            return parsed
+    except ValueError:
+        pass
+    logger.warning(
+        "Invalid NOTIFICATION_TRIGGER_TIMEOUT=%r; falling back to %ss",
+        raw,
+        DEFAULT_TRIGGER_TIMEOUT_SECONDS,
+    )
+    return float(DEFAULT_TRIGGER_TIMEOUT_SECONDS)
 
 
 def trigger_assignment_published_notifications(
@@ -59,8 +78,9 @@ def trigger_assignment_published_notifications(
         method="POST",
     )
 
+    timeout_seconds = get_trigger_timeout_seconds()
     try:
-        with urllib.request.urlopen(request, timeout=TRIGGER_TIMEOUT_SECONDS) as response:
+        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
             raw_body = response.read().decode("utf-8") if response else ""
             body = json.loads(raw_body) if raw_body else {}
             return {"triggered": True, "response": body}

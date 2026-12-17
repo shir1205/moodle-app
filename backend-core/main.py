@@ -22,7 +22,13 @@ from notifications_router import router as notifications_router
 from assignment_notifications_router import router as assignment_notifications_router
 from analytics_router import router as analytics_router
 from admin_router import router as admin_router
-from approved_users import router as approved_users_router, approval_required, find_approved_user, NOT_APPROVED_MESSAGE
+from approved_users import (
+    router as approved_users_router,
+    approval_required,
+    find_approved_user,
+    NOT_APPROVED_MESSAGE,
+    LOGIN_NOT_APPROVED_MESSAGE,
+)
 from auth_middleware import JWT_ALGORITHM, JWT_SECRET, get_current_user
 from pydantic import BaseModel
 
@@ -34,14 +40,18 @@ app.include_router(admin_router)
 app.include_router(approved_users_router)
 
 # מאפשר ל-Frontend (פורט 3000) לפנות לשירות
+_cors_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
+if os.getenv("FRONTEND_URL"):
+    _cors_origins.append(os.getenv("FRONTEND_URL").rstrip("/"))
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-    ],
+    allow_origins=_cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -279,7 +289,16 @@ def login(payload: LoginRequest):
 
         raise HTTPException(status_code=401, detail="אימייל או סיסמה שגויים")
 
-    # 4. הצלחת התחברות: איפוס מונה כישלונות ונעילה + הנפקת JWT
+    user_role = user_record.get("role", "student") if user_record else "student"
+
+    # 4. רשימה מאושרת: רק מי שמופיע ברשימה של המוסד נכנס (מנהלי מערכת פטורים,
+    #    כדי שאדמין לא יינעל מחוץ למערכת). מחיקה מהרשימה חוסמת גם משתמש קיים.
+    if approval_required() and user_role != "admin":
+        approved = find_approved_user(get_service_supabase() or supabase, email)
+        if not approved:
+            raise HTTPException(status_code=403, detail=LOGIN_NOT_APPROVED_MESSAGE)
+
+    # 5. הצלחת התחברות: איפוס מונה כישלונות ונעילה + הנפקת JWT
     if user_record:
         try:
             supabase.table("users").update(
@@ -288,7 +307,6 @@ def login(payload: LoginRequest):
         except Exception:
             pass
 
-    user_role = user_record.get("role", "student") if user_record else "student"
     full_name = user_record.get("full_name", "") if user_record else ""
     access_token = create_access_token(
         user_id=str(auth_res.user.id),
@@ -530,6 +548,27 @@ def change_password(body: ChangePasswordRequest, current_user: dict = Depends(ge
     if not email:
         raise HTTPException(status_code=401, detail="טוקן אימות לא תקין")
 
+    # ספרינט 3: ניסיונות שגויים כאן נספרים באותו מונה של ההתחברות (failed_login_attempts),
+    # כדי שאי אפשר יהיה לנחש סיסמה דרך שינוי סיסמה ולעקוף את הנעילה.
+    now = datetime.now(timezone.utc)
+    user_record = None
+    try:
+        user_res = supabase.table("users").select("*").eq("email", email).execute()
+        user_record = user_res.data[0] if user_res.data else None
+    except Exception:
+        user_record = None
+    if not isinstance(user_record, dict):
+        user_record = None
+
+    if user_record and user_record.get("locked_until"):
+        locked_until = datetime.fromisoformat(str(user_record["locked_until"]).replace("Z", "+00:00"))
+        if locked_until > now:
+            remaining_minutes = max(1, int((locked_until - now).total_seconds() // 60) + 1)
+            raise HTTPException(
+                status_code=423,
+                detail=f"החשבון נעול זמנית עקב ריבוי ניסיונות כושלים. נסה שוב בעוד {remaining_minutes} דקות.",
+            )
+
     # אימות הסיסמה הנוכחית. מחזירים 400 ולא 401,
     # כדי שהממשק לא יחשוב שפג תוקף ההתחברות ויתנתק
     try:
@@ -540,7 +579,31 @@ def change_password(body: ChangePasswordRequest, current_user: dict = Depends(ge
         auth_res = None
 
     if not auth_res or not getattr(auth_res, "user", None):
+        if user_record:
+            attempts = (user_record.get("failed_login_attempts") or 0) + 1
+            update_data: dict = {"failed_login_attempts": attempts}
+            locked = attempts >= MAX_LOGIN_ATTEMPTS
+            if locked:
+                update_data["locked_until"] = (now + timedelta(minutes=LOCKOUT_MINUTES)).isoformat()
+            try:
+                supabase.table("users").update(update_data).eq("id", user_record["id"]).execute()
+            except Exception:
+                pass
+            if locked:
+                raise HTTPException(
+                    status_code=423,
+                    detail=f"הזנת סיסמה שגויה {MAX_LOGIN_ATTEMPTS} פעמים. החשבון ננעל ל-{LOCKOUT_MINUTES} דקות.",
+                )
         raise HTTPException(status_code=400, detail=WRONG_CURRENT_PASSWORD_MESSAGE)
+
+    # סיסמה נוכחית נכונה: איפוס מונה הכישלונות
+    if user_record and (user_record.get("failed_login_attempts") or user_record.get("locked_until")):
+        try:
+            supabase.table("users").update(
+                {"failed_login_attempts": 0, "locked_until": None}
+            ).eq("id", user_record["id"]).execute()
+        except Exception:
+            pass
 
     # עדכון הסיסמה (הלקוח מחובר עכשיו בשם המשתמש, אחרי האימות)
     try:

@@ -22,3 +22,11 @@ def _authenticated_user():
 def _no_real_database(monkeypatch):
     """הבדיקות לא פונות ל-Supabase האמיתי: כברירת מחדל אין חומרים לקורס."""
     monkeypatch.setattr(main, "get_course_materials", lambda course_id: [])
+
+
+@pytest.fixture(autouse=True)
+def _no_real_supabase_client(monkeypatch):
+    """סיפור 3.2: גם הורדת קבצי החומרים לא פונה ל-Supabase האמיתי בבדיקות."""
+    import course_materials
+
+    monkeypatch.setattr(course_materials, "_db", lambda: None)

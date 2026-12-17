@@ -88,7 +88,7 @@ export default function App() {
                 <Route
                   path="ai-assistant"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={[ROLES.STUDENT]}>
                       <AiAssistantPage />
                     </ProtectedRoute>
                   }

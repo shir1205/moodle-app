@@ -140,8 +140,8 @@ export const LecturerDashboardPage: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-            <TrendingUp className="w-6 h-6 text-indigo-600" />
-            <span>לוח מחוונים פדגוגי למרצה (S4-T4)</span>
+            <TrendingUp className="w-6 h-6 text-indigo-600 shrink-0" />
+            <span>לוח מחוונים פדגוגי למרצה</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
             ניתוח התפלגות ציונים, מעקב שיעורי הגשה, זיהוי סטודנטים בסיכון ותובנות AI כיתתיות
@@ -160,7 +160,7 @@ export const LecturerDashboardPage: React.FC = () => {
                 setClassInsights('');
                 setInsightsError(null);
               }}
-              className="py-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="max-w-full py-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
               {courses.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -179,7 +179,7 @@ export const LecturerDashboardPage: React.FC = () => {
                 setClassInsights('');
                 setInsightsError(null);
               }}
-              className="py-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="max-w-full py-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
               <option value="all">כלל המטלות בקורס</option>
               {assignments.map((a) => (
@@ -365,7 +365,7 @@ export const LecturerDashboardPage: React.FC = () => {
       {/* Visual Analytics Charts: Histogram & Submission Trend */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Grade Distribution Histogram */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
+        <div className="min-w-0 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
           <h3 className="text-base font-bold text-slate-900 dark:text-white">
             היסטוגרמת התפלגות ציונים (Grade Histogram)
           </h3>
@@ -401,7 +401,7 @@ export const LecturerDashboardPage: React.FC = () => {
         </div>
 
         {/* Submission Trends Over Weeks */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
+        <div className="min-w-0 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
           <h3 className="text-base font-bold text-slate-900 dark:text-white">
             מגמת הגשות לאורך שבועות הסמסטר (Submission Trends)
           </h3>

@@ -5,7 +5,10 @@
 import logging
 import os
 
+import httpx
 from supabase import Client, create_client
+
+from material_text import extract_text, limit_words
 
 logger = logging.getLogger("backend-ai")
 
@@ -22,7 +25,10 @@ def _db() -> Client | None:
     global _client
     if _client is None:
         url = (os.getenv("SUPABASE_URL") or "").strip()
-        key = (os.getenv("SUPABASE_KEY") or "").strip()
+        # מפתח השירות (אם הוגדר) עוקף RLS כמו ב-backend-courses; אחרת המפתח הרגיל
+        key = (
+            os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY") or ""
+        ).strip()
         if not url or not key:
             return None
         _client = create_client(url, key)
@@ -40,7 +46,7 @@ def get_course_materials(course_id: str) -> list[dict]:
             return []
         res = (
             db.table("course_materials")
-            .select("id, title, description, file_name, file_type, unit_id")
+            .select("id, title, description, file_name, file_type, file_url, unit_id")
             .eq("course_id", course_id)
             .limit(MAX_MATERIALS)
             .execute()
@@ -66,3 +72,89 @@ def materials_prompt_block(materials: list[dict]) -> str:
         "\nחומרי הלימוד שהמרצה העלה לקורס (יש לבסס את התשובה עליהם ולציין באיזה חומר מדובר):\n"
         + "\n".join(lines)
     )
+
+
+# ---------------------------------------------------------------------------
+# סיפור 3.2: "הדבק דוגמה מתוך הקורס" – טקסט אמיתי מחומר שהמרצה העלה
+# ---------------------------------------------------------------------------
+STORAGE_BUCKET = "materials"
+DOWNLOAD_TIMEOUT = 8.0
+
+
+def _storage_path(file_url: str) -> str | None:
+    """מחלץ את הנתיב בתוך ה-bucket מתוך ה-URL הציבורי של הקובץ."""
+    marker = f"/{STORAGE_BUCKET}/"
+    if not file_url or marker not in file_url:
+        return None
+    return file_url.split(marker, 1)[1].split("?", 1)[0]
+
+
+def download_material(material: dict) -> bytes | None:
+    """מוריד את קובץ החומר: קודם דרך Supabase Storage, ואם לא הצליח – מה-URL הציבורי."""
+    file_url = (material.get("file_url") or "").strip()
+    path = _storage_path(file_url)
+    db = _db()
+    if db is not None and path:
+        try:
+            return db.storage.from_(STORAGE_BUCKET).download(path)
+        except Exception as error:  # noqa: BLE001
+            logger.warning("Storage download failed for %s: %s", material.get("id"), error)
+    if file_url:
+        try:
+            response = httpx.get(file_url, timeout=DOWNLOAD_TIMEOUT, follow_redirects=True)
+            response.raise_for_status()
+            return response.content
+        except Exception as error:  # noqa: BLE001
+            logger.warning("HTTP download failed for %s: %s", material.get("id"), error)
+    return None
+
+
+def material_sample(material: dict) -> dict | None:
+    """טקסט לדוגמה מחומר אחד: תוכן הקובץ, ואם אי אפשר – הכותרת והתיאור."""
+    title = (material.get("title") or material.get("file_name") or "").strip()
+    text = ""
+    source = "file"
+    data = download_material(material)
+    if data:
+        text = extract_text(data, material.get("file_type") or "")
+    if not text.strip():
+        source = "description"
+        description = (material.get("description") or "").strip()
+        text = f"{title}\n{description}".strip() if description else ""
+    if not text.strip():
+        return None
+    return {
+        "material_id": material.get("id"),
+        "title": title,
+        "text": limit_words(text),
+        "source": source,
+    }
+
+
+def get_course_sample(course_id: str, material_id: str | None = None) -> dict | None:
+    """מחזיר דוגמה מחומר אמיתי של הקורס, או None כשאין חומר עם טקסט.
+
+    כשנשלח material_id – מתחילים ממנו (כך הכפתור עובר בין החומרים בכל לחיצה).
+    """
+    materials = get_course_materials(course_id)
+    if not materials:
+        return None
+    if material_id:
+        ids = [m.get("id") for m in materials]
+        if material_id in ids:
+            start = ids.index(material_id)
+            materials = materials[start:] + materials[:start]
+    for material in materials:
+        sample = material_sample(material)
+        if sample:
+            sample["materials_count"] = len(materials)
+            sample["next_material_id"] = _next_id(materials, material.get("id"))
+            return sample
+    return None
+
+
+def _next_id(materials: list[dict], current_id: str | None) -> str | None:
+    ids = [m.get("id") for m in materials if m.get("id")]
+    if len(ids) < 2 or current_id not in ids:
+        return None
+    return ids[(ids.index(current_id) + 1) % len(ids)]

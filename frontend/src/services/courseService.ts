@@ -6,11 +6,27 @@
  * Keeps synchronous local methods for legacy screens while exposing async API methods.
  */
 
-import { Course, LearningUnit } from '../types';
+import { Course, LearningUnit, Material } from '../types';
 import { StorageService } from './storage';
 import { SEED_COURSES } from '../data/seedData';
 import { FILE_UPLOAD_LIMITS, ROLES, THEME_COLORS } from '../config/constants';
-import { fetchMyCourses, RealCourse } from './coursesApi';
+import {
+  AuthContext,
+  RealCourse,
+  createRealCourse,
+  createUnit,
+  deleteCourseMaterial,
+  fetchCourseStudents,
+  fetchMaterials,
+  fetchMyCourses,
+  fetchUnits,
+  updateCourseMaterial,
+  updateRealCourse,
+  uploadMaterial as uploadMaterialApi,
+} from './coursesApi';
+
+// ה-backend מזהה את המשתמש לפי ה-JWT; הפרמטר נשמר רק לתאימות חתימות ב-coursesApi
+const NO_AUTH: AuthContext = { userId: '', role: 'LECTURER' };
 
 function mapRealCourseToCourse(raw: RealCourse): Course {
   return {
@@ -19,7 +35,7 @@ function mapRealCourseToCourse(raw: RealCourse): Course {
     title: raw.title,
     description: raw.description || '',
     lecturerId: raw.lecturer_id,
-    lecturerName: raw.lecturer_id,
+    lecturerName: raw.lecturer_name || 'מרצה לא משויך',
     accentColor: THEME_COLORS.PRIMARY,
     coverImage:
       'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?auto=format&fit=crop&w=1200&q=80',
@@ -29,6 +45,22 @@ function mapRealCourseToCourse(raw: RealCourse): Course {
     enrolledStudentIds: [],
     units: [],
     createdAt: new Date().toISOString(),
+  };
+}
+
+function mapApiMaterial(m: any, courseId: string): Material {
+  const type = String(m.file_type || '').toLowerCase();
+  return {
+    id: m.id,
+    unitId: m.unit_id,
+    courseId,
+    title: m.title,
+    description: m.description || '',
+    fileType: (['pdf', 'docx', 'pptx'].includes(type) ? type : 'pdf') as Material['fileType'],
+    fileName: m.file_name || m.title,
+    fileSize: '',
+    uploadedAt: m.created_at || m.uploaded_at || new Date().toISOString(),
+    fileUrl: m.file_url || '#',
   };
 }
 
@@ -52,6 +84,135 @@ export class CourseService {
   ): Promise<Course | undefined> {
     const courses = await this.fetchMyCoursesFromApi(signal);
     return courses.find((c) => c.id === id);
+  }
+
+  /** קורס מלא מהשרת: יחידות לימוד, חומרים ורשימת סטודנטים (לצוות בלבד). */
+  static async fetchCourseWithContentFromApi(
+    courseId: string,
+    opts: { includeStudents?: boolean } = {},
+    signal?: AbortSignal
+  ): Promise<Course | undefined> {
+    const courses = await fetchMyCourses(signal);
+    const raw = courses.find((c) => c.id === courseId);
+    if (!raw) return undefined;
+
+    const [units, materials, students] = await Promise.all([
+      fetchUnits(courseId),
+      fetchMaterials(courseId),
+      opts.includeStudents
+        ? fetchCourseStudents(courseId, signal).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    const course = mapRealCourseToCourse(raw);
+    course.enrolledStudentIds = students.map((s) => s.id);
+    course.units = [...units]
+      .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
+      .map(
+        (u): LearningUnit => ({
+          id: u.id,
+          courseId,
+          weekNumber: u.order_index ?? 1,
+          title: u.title,
+          description: u.description || '',
+          materials: materials
+            .filter((m) => m.unit_id === u.id)
+            .map((m) => mapApiMaterial(m, courseId)),
+        })
+      );
+    return course;
+  }
+
+  /** יחידות לימוד בלבד (למסכי יצירת מטלה). */
+  static async fetchUnitsFromApi(courseId: string): Promise<LearningUnit[]> {
+    const units = await fetchUnits(courseId);
+    return [...units]
+      .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
+      .map((u) => ({
+        id: u.id,
+        courseId,
+        weekNumber: u.order_index ?? 1,
+        title: u.title,
+        description: u.description || '',
+        materials: [],
+      }));
+  }
+
+  static async createUnitOnServer(
+    courseId: string,
+    params: { title: string; description?: string; orderIndex: number }
+  ): Promise<void> {
+    await createUnit(NO_AUTH, {
+      course_id: courseId,
+      title: params.title,
+      description: params.description || '',
+      order_index: params.orderIndex,
+    });
+  }
+
+  static async uploadMaterialToServer(
+    courseId: string,
+    unitId: string,
+    file: File,
+    title: string,
+    description: string
+  ): Promise<void> {
+    const fd = new FormData();
+    fd.append('unit_id', unitId);
+    fd.append('title', title);
+    fd.append('description', description);
+    fd.append('file', file);
+    await uploadMaterialApi(NO_AUTH, courseId, fd);
+  }
+
+  static updateMaterialOnServer(
+    courseId: string,
+    materialId: string,
+    changes: { title: string; description: string }
+  ): Promise<void> {
+    return updateCourseMaterial(courseId, materialId, changes);
+  }
+
+  static deleteMaterialOnServer(courseId: string, materialId: string): Promise<void> {
+    return deleteCourseMaterial(courseId, materialId);
+  }
+
+  static async createCourseOnServer(params: {
+    code: string;
+    title: string;
+    semester: string;
+    department: string;
+    description: string;
+    lecturerId: string;
+  }): Promise<Course> {
+    const created = await createRealCourse({
+      code: params.code.trim().toUpperCase(),
+      title: params.title.trim(),
+      semester: params.semester,
+      department: params.department,
+      description: params.description.trim(),
+      lecturer_id: params.lecturerId,
+    });
+    return mapRealCourseToCourse(created);
+  }
+
+  static async updateCourseOnServer(
+    courseId: string,
+    changes: {
+      title?: string;
+      code?: string;
+      semester?: string;
+      department?: string;
+      description?: string;
+      lecturerId?: string;
+    }
+  ): Promise<Course> {
+    const { lecturerId, ...rest } = changes;
+    const updated = await updateRealCourse(courseId, {
+      ...rest,
+      lecturer_id: lecturerId,
+    });
+    return mapRealCourseToCourse(updated);
   }
 
   // --- Synchronous methods (preserved for all existing screens) ---

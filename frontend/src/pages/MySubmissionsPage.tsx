@@ -6,7 +6,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { AssignmentService } from '../services/assignmentService';
+import { fetchAssignmentById } from '../services/coursesApi';
 import {
   fetchMyAssignmentGrade,
   fetchMySubmissions,
@@ -15,6 +15,7 @@ import {
 } from '../services/coursesApi';
 
 type SubmissionRow = {
+  assignmentTitle: string | null;
   submission: MySubmission;
   grade: PublishedGrade | null;
   gradeError: boolean;
@@ -40,17 +41,25 @@ export const MySubmissionsPage: React.FC = () => {
         const rows = await Promise.all(
           submissions.map(async (submission): Promise<SubmissionRow> => {
             if (!submission.assignment_id) {
-              return { submission, grade: null, gradeError: false };
+              return { assignmentTitle: null, submission, grade: null, gradeError: false };
             }
+
+            // שם המטלה האמיתי מה-backend (לא מ-localStorage)
+            const assignmentTitle = await fetchAssignmentById(
+              submission.assignment_id,
+              controller.signal
+            )
+              .then((a) => (a?.title as string) || null)
+              .catch(() => null);
 
             try {
               const grade = await fetchMyAssignmentGrade(
                 submission.assignment_id,
                 controller.signal
               );
-              return { submission, grade, gradeError: false };
+              return { assignmentTitle, submission, grade, gradeError: false };
             } catch {
-              return { submission, grade: null, gradeError: true };
+              return { assignmentTitle, submission, grade: null, gradeError: true };
             }
           })
         );
@@ -92,15 +101,11 @@ export const MySubmissionsPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {result.rows.map(({ submission, grade, gradeError }) => {
-                const assignment = submission.assignment_id
-                  ? AssignmentService.getAssignmentById(submission.assignment_id)
-                  : undefined;
-
+              {result.rows.map(({ assignmentTitle, submission, grade, gradeError }) => {
                 return (
                   <tr key={submission.id}>
                     <td className="p-3 font-semibold">
-                      {assignment?.title || submission.assignment_id || 'מטלה'}
+                      {assignmentTitle || 'מטלה'}
                     </td>
                     <td className="p-3">{submission.file_name}</td>
                     <td className="p-3">

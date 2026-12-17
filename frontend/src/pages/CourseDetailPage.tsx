@@ -3,17 +3,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState, useEffect } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { CourseService } from '../services/courseService';
+import { downloadFile } from '../services/downloadFile';
 import { AssignmentService } from '../services/assignmentService';
 import { Modal } from '../components/common/Modal';
 import { EmptyState } from '../components/common/EmptyState';
 import { CountdownTimer } from '../components/common/CountdownTimer';
 import { ROLES, FILE_UPLOAD_LIMITS } from '../config/constants';
-import { Material, LearningUnit, Assignment } from '../types';
+import { Material, LearningUnit, Assignment, Course } from '../types';
+import { CourseStudentsPanel } from '../components/CourseStudentsPanel';
 import {
   BookOpen,
   FileText,
@@ -27,6 +29,7 @@ import {
   FileCheck,
   Calendar,
   Layers,
+  Users,
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
@@ -37,50 +40,45 @@ export const CourseDetailPage: React.FC = () => {
   const { showToast } = useToast();
   const navigate = useNavigate();
 
-  const [activeTab, setActiveTab] = useState<'materials' | 'assignments'>('materials');
-  const [course, setCourse] = useState(() => CourseService.getCourseById(courseId || ''));
-  const [assignments, setAssignments] = useState<Assignment[]>(() =>
-    AssignmentService.getAssignments(courseId)
-  );
-  useEffect(() => {
-    let cancelled = false;
+  const [activeTab, setActiveTab] = useState<'materials' | 'assignments' | 'students'>('materials');
+  const [course, setCourse] = useState<Course | undefined>(undefined);
+  const [isLoadingCourse, setIsLoadingCourse] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const isStaffRole = role === ROLES.LECTURER || role === ROLES.ADMIN;
 
-    const loadAssignments = async () => {
-      try {
-        const apiAssignments =
-          await AssignmentService.getAssignmentsFromApi(courseId);
-
-        if (!cancelled) {
-          setAssignments((current) => {
-            const localOnly = current.filter(
-              (assignment) =>
-                !apiAssignments.some((api) => api.id === assignment.id)
-            );
-
-            return [...localOnly, ...apiAssignments];
-          });
-        }
-      } catch (error) {
-        console.error('Failed to load assignments:', error);
-      }
-    };
-
-    loadAssignments();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [courseId]);
-  // Expanded weeks state
-  const [expandedUnits, setExpandedUnits] = useState<Record<string, boolean>>(() => {
-    const init: Record<string, boolean> = {};
-    if (course) {
-      course.units.forEach((u) => {
-        init[u.id] = true;
+  // הקורס, היחידות, החומרים והסטודנטים נטענים מה-backend (Supabase) ולא מ-localStorage
+  const loadCourse = useCallback(async () => {
+    if (!courseId) return;
+    try {
+      const loaded = await CourseService.fetchCourseWithContentFromApi(courseId, {
+        includeStudents: isStaffRole,
       });
+      setCourse(loaded);
+      setLoadError('');
+    } catch (err: any) {
+      setLoadError(err?.message || 'לא ניתן לטעון את הקורס מהשרת.');
+    } finally {
+      setIsLoadingCourse(false);
     }
-    return init;
-  });
+  }, [courseId, isStaffRole]);
+
+  const loadAssignments = useCallback(async () => {
+    try {
+      setAssignments(await AssignmentService.getAssignmentsFromApi(courseId));
+    } catch (error) {
+      console.error('Failed to load assignments:', error);
+    }
+  }, [courseId]);
+
+  useEffect(() => {
+    setIsLoadingCourse(true);
+    void loadCourse();
+    void loadAssignments();
+  }, [loadCourse, loadAssignments]);
+
+  // Expanded weeks state (ברירת מחדל: הכל פתוח)
+  const [expandedUnits, setExpandedUnits] = useState<Record<string, boolean>>({});
 
   // Modal: Add Unit
   const [showAddUnitModal, setShowAddUnitModal] = useState(false);
@@ -113,10 +111,14 @@ export const CourseDetailPage: React.FC = () => {
     materialTitle: string;
   } | null>(null);
 
+  if (isLoadingCourse) {
+    return <div className="py-12 text-center text-sm text-slate-500">טוען קורס...</div>;
+  }
+
   if (!course) {
     return (
       <div className="py-12 text-center">
-        <h2 className="text-xl font-bold">הקורס לא נמצא</h2>
+        <h2 className="text-xl font-bold">{loadError || 'הקורס לא נמצא'}</h2>
         <Link to="/courses" className="text-indigo-600 underline text-sm mt-2 inline-block">
           חזרה לרשימת הקורסים
         </Link>
@@ -124,35 +126,37 @@ export const CourseDetailPage: React.FC = () => {
     );
   }
 
-  const isStaff = role === ROLES.LECTURER || role === ROLES.TA || role === ROLES.ADMIN;
+  const isStaff = role === ROLES.LECTURER || role === ROLES.ADMIN;
   const canManageCourse = role === ROLES.LECTURER || role === ROLES.ADMIN;
   const visibleAssignments = assignments.filter(
     (assignment) =>
       assignment.status === 'published' || canManageCourse
   );
-  const canUploadMaterials = role === ROLES.LECTURER || role === ROLES.TA || role === ROLES.ADMIN;
-  const canReviewSubmissions = role === ROLES.LECTURER || role === ROLES.TA || role === ROLES.ADMIN;
+  // ה-backend מאפשר העלאה/עריכה/מחיקת חומרים למרצה הקורס ולאדמין בלבד
+  const canUploadMaterials = role === ROLES.LECTURER || role === ROLES.ADMIN;
+  const canReviewSubmissions = role === ROLES.LECTURER || role === ROLES.ADMIN;
 
   const toggleUnit = (unitId: string) => {
     setExpandedUnits((prev) => ({ ...prev, [unitId]: !prev[unitId] }));
   };
 
-  const handleAddUnitSubmit = (e: React.FormEvent) => {
+  const handleAddUnitSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newUnitTitle.trim()) return;
 
-    const newUnit = CourseService.addLearningUnit(course.id, {
-      title: newUnitTitle.trim(),
-      description: newUnitDescription.trim(),
-      weekNumber: Number(newUnitWeek),
-    });
-
-    if (newUnit) {
-      setCourse(CourseService.getCourseById(course.id));
+    try {
+      await CourseService.createUnitOnServer(course.id, {
+        title: newUnitTitle.trim(),
+        description: newUnitDescription.trim(),
+        orderIndex: Number(newUnitWeek),
+      });
+      await loadCourse();
       setShowAddUnitModal(false);
       setNewUnitTitle('');
       setNewUnitDescription('');
       showToast('יחידת הלימוד נוספה בהצלחה', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'הוספת יחידת הלימוד נכשלה', 'error');
     }
   };
 
@@ -168,7 +172,6 @@ export const CourseDetailPage: React.FC = () => {
       }
       setSelectedFile(file);
       if (!uploadTitle) {
-        // Strip extension for title
         setUploadTitle(file.name.replace(/\.[^/.]+$/, ''));
       }
     }
@@ -183,21 +186,18 @@ export const CourseDetailPage: React.FC = () => {
 
     setUploadError('');
     setIsUploading(true);
-    setUploadProgress(10);
+    setUploadProgress(40);
 
     try {
-      await CourseService.uploadMaterial(
+      await CourseService.uploadMaterialToServer(
         course.id,
         selectedUnitId,
-        {
-          file: selectedFile,
-          title: uploadTitle,
-          description: uploadDesc,
-        },
-        (progress: number) => setUploadProgress(progress)
+        selectedFile,
+        uploadTitle,
+        uploadDesc
       );
-
-      setCourse(CourseService.getCourseById(course.id));
+      setUploadProgress(100);
+      await loadCourse();
       setIsUploading(false);
       setShowUploadModal(false);
       setSelectedFile(null);
@@ -207,31 +207,39 @@ export const CourseDetailPage: React.FC = () => {
       showToast('חומר הלימוד הועלה בהצלחה!', 'success');
     } catch (err: any) {
       setIsUploading(false);
+      setUploadProgress(0);
       setUploadError(err.message || 'שגיאה בהעלאת הקובץ');
     }
   };
 
-  const handleEditMaterialSubmit = (e: React.FormEvent) => {
+  const handleEditMaterialSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingMaterial || !editTitle.trim()) return;
 
-    CourseService.editMaterial(course.id, editingMaterial.unitId, editingMaterial.material.id, {
-      title: editTitle.trim(),
-      description: editDesc.trim(),
-    });
-
-    setCourse(CourseService.getCourseById(course.id));
-    setEditingMaterial(null);
-    showToast('חומר הלימוד עודכן בהצלחה', 'success');
+    try {
+      await CourseService.updateMaterialOnServer(course.id, editingMaterial.material.id, {
+        title: editTitle.trim(),
+        description: editDesc.trim(),
+      });
+      await loadCourse();
+      setEditingMaterial(null);
+      showToast('חומר הלימוד עודכן בהצלחה', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'עדכון חומר הלימוד נכשל', 'error');
+    }
   };
 
-  const handleDeleteMaterialConfirm = () => {
+  const handleDeleteMaterialConfirm = async () => {
     if (!deletingMaterial) return;
 
-    CourseService.deleteMaterial(course.id, deletingMaterial.unitId, deletingMaterial.materialId);
-    setCourse(CourseService.getCourseById(course.id));
-    setDeletingMaterial(null);
-    showToast('חומר הלימוד נמחק מהקורס', 'info');
+    try {
+      await CourseService.deleteMaterialOnServer(course.id, deletingMaterial.materialId);
+      await loadCourse();
+      setDeletingMaterial(null);
+      showToast('חומר הלימוד נמחק מהקורס', 'info');
+    } catch (err: any) {
+      showToast(err?.message || 'מחיקת חומר הלימוד נכשלה', 'error');
+    }
   };
 
   return (
@@ -326,6 +334,19 @@ export const CourseDetailPage: React.FC = () => {
           >
             מטלות והגשות ({visibleAssignments.length})
           </button>
+          {isStaff && (
+            <button
+              onClick={() => setActiveTab('students')}
+              className={`px-4 py-2 text-sm font-bold rounded-xl transition-colors flex items-center gap-1.5 ${
+                activeTab === 'students'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Users className="w-4 h-4" />
+              <span>סטודנטים ({course.enrolledStudentIds.length})</span>
+            </button>
+          )}
         </div>
 
         {/* Staff Quick Actions */}
@@ -466,8 +487,6 @@ export const CourseDetailPage: React.FC = () => {
                                       </p>
                                     )}
                                     <div className="text-[10px] text-slate-400 mt-1 flex items-center gap-2">
-                                      <span>{mat.fileSize}</span>
-                                      <span>·</span>
                                       <span>{new Date(mat.uploadedAt).toLocaleDateString('he-IL')}</span>
                                     </div>
                                   </div>
@@ -505,16 +524,17 @@ export const CourseDetailPage: React.FC = () => {
                                       </button>
                                     </>
                                   )}
-                                  <a
-                                    href="#download"
-                                    onClick={(e) => {
-                                      e.preventDefault();
-                                      showToast(`הורדת הקובץ "${mat.fileName}" החלה`, 'info');
-                                    }}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      downloadFile(mat.fileUrl, mat.fileName).catch((err) =>
+                                        showToast(err?.message || 'ההורדה נכשלה', 'error')
+                                      )
+                                    }
                                     className="p-1.5 text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
                                   >
                                     הורדה
-                                  </a>
+                                  </button>
                                 </div>
                               </div>
                             );
@@ -545,8 +565,8 @@ export const CourseDetailPage: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {visibleAssignments.map((assignment) => {
                 const isPast = new Date(assignment.dueDate).getTime() < Date.now();
-                const studentSub = currentUser
-                  ? AssignmentService.getStudentSubmission(assignment.id, currentUser.id)
+                const studentSub = assignment.mySubmission
+                  ? { grade: assignment.myGrade ?? undefined }
                   : undefined;
 
                 return (
@@ -596,7 +616,7 @@ export const CourseDetailPage: React.FC = () => {
                       {/* Staff submissions count */}
                       {isStaff && (
                         <div className="text-xs text-slate-500">
-                          {AssignmentService.getSubmissionsForAssignment(assignment.id).length} הגשות התקבלו
+                          {assignment.submissionCount ?? 0} הגשות התקבלו
                         </div>
                       )}
 
@@ -630,6 +650,15 @@ export const CourseDetailPage: React.FC = () => {
             </div>
           )}
         </div>
+      )}
+
+      {/* Students Tab (staff only) */}
+      {activeTab === 'students' && isStaff && (
+        <CourseStudentsPanel
+          courseId={course.id}
+          canManage={canManageCourse}
+          onChanged={loadCourse}
+        />
       )}
 
       {/* Modal: Add Learning Unit */}

@@ -189,8 +189,8 @@ export const StudentDashboardPage: React.FC = () => {
         </div>
 
         {/* Course Selector */}
-        <div className="flex items-center gap-2 shrink-0">
-          <BookOpen className="w-4 h-4 text-indigo-500" />
+        <div className="flex items-center gap-2 max-w-full">
+          <BookOpen className="w-4 h-4 text-indigo-500 shrink-0" />
           <select
             value={selectedCourseId}
             onChange={(e) => {
@@ -198,7 +198,7 @@ export const StudentDashboardPage: React.FC = () => {
               setAiTip('');
               setAiError(null);
             }}
-            className="py-2 px-3 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="max-w-full py-2 px-3 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
           >
             <option value="all">כל הקורסים</option>
             {availableCourses.map((cid) => (
@@ -400,9 +400,9 @@ export const StudentDashboardPage: React.FC = () => {
           )}
 
           {/* Comparison Chart: Student Grade vs Anonymous Class Average (Story #39) */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
+          <div className="min-w-0 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
                   השוואת הישגים אישיים מול ממוצע הכיתה האנונימי
                 </h3>
@@ -414,7 +414,7 @@ export const StudentDashboardPage: React.FC = () => {
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2">
                 {/* Toggle between assignment-level and course-level comparison */}
                 <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-800 text-xs">
                   <button
@@ -483,14 +483,19 @@ export const StudentDashboardPage: React.FC = () => {
                 </span>
               </div>
             ) : (
-              <div className="h-64 w-full pt-4">
+              <div className="h-72 w-full pt-4">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
                     data={activeChartData}
-                    margin={{ top: 10, right: 10, left: 0, bottom: 20 }}
+                    margin={{ top: 10, right: 10, left: 0, bottom: 28 }}
                   >
                     <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis dataKey="name" tick={{ fontSize: 11 }} interval={0} />
+                    <XAxis
+                      dataKey="name"
+                      tick={{ fontSize: 11 }}
+                      interval="preserveStartEnd"
+                      minTickGap={16}
+                    />
                     <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
                     <Tooltip
                       contentStyle={{
@@ -513,7 +518,7 @@ export const StudentDashboardPage: React.FC = () => {
           {/* Bottom Grid: Grades Table & Upcoming Assignments */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Grades Table */}
-            <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
+            <div className="min-w-0 lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 פירוט ציוני מטלות והשוואה לממוצע הכיתה
               </h3>
@@ -587,7 +592,7 @@ export const StudentDashboardPage: React.FC = () => {
             </div>
 
             {/* Upcoming Assignments List */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
+            <div className="min-w-0 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
               <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Clock className="w-4 h-4 text-indigo-600" />
                 <span>מטלות קרובות להגשה</span>

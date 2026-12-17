@@ -24,8 +24,6 @@ export const AppLayout: React.FC = () => {
           </div>
           <div className="flex items-center gap-4 text-slate-400">
             <span>גרסה {APP_CONFIG.VERSION}</span>
-            <span>·</span>
-            <span>סביבת הדגמה אקדמית</span>
           </div>
         </div>
       </footer>

@@ -89,8 +89,6 @@ export const CoursesPage: React.FC = () => {
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
             {role === ROLES.LECTURER
               ? 'הקורסים בהוראתי'
-              : role === ROLES.TA
-              ? 'הקורסים לתרגול ובדיקה'
               : role === ROLES.ADMIN
               ? 'ניהול כלל קורסי המכללה'
               : 'הקורסים שלי'}

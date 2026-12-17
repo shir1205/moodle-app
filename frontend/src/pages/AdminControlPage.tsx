@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { AuthService } from '../services/authService';
@@ -20,7 +20,8 @@ import {
   BackendUserRecord,
   ApprovedUserRecord,
 } from '../services/adminApi';
-import { User, AuditLogEntry, SystemSettings } from '../types';
+import { User, AuditLogEntry, SystemSettings, Course } from '../types';
+import { enrollStudentInCourse } from '../services/coursesApi';
 import { Modal } from '../components/common/Modal';
 import { ROLES, ROLE_LABELS, UserRole } from '../config/constants';
 import {
@@ -36,13 +37,39 @@ import {
   Server,
   Plus,
   BookOpen,
+  Edit2,
 } from 'lucide-react';
+
+type AdminTab = 'control' | 'users' | 'audit';
+
+const resolveAdminTabFromPath = (pathname: string): AdminTab => {
+  if (pathname.endsWith('/users')) return 'users';
+  if (pathname.endsWith('/audit')) return 'audit';
+  return 'control';
+};
 
 export const AdminControlPage: React.FC = () => {
   const { currentUser, refreshUsers } = useAuth();
   const { showToast } = useToast();
+  const location = useLocation();
+  const navigate = useNavigate();
 
-  const [activeTab, setActiveTab] = useState<'control' | 'users' | 'audit'>('control');
+  const [activeTab, setActiveTab] = useState<AdminTab>(() =>
+    resolveAdminTabFromPath(location.pathname)
+  );
+
+  useEffect(() => {
+    setActiveTab(resolveAdminTabFromPath(location.pathname));
+  }, [location.pathname]);
+
+  const handleSelectTab = (tab: AdminTab) => {
+    setActiveTab(tab);
+    const targetPath =
+      tab === 'users' ? '/admin/users' : tab === 'audit' ? '/admin/audit' : '/admin/control';
+    if (location.pathname !== targetPath) {
+      navigate(targetPath);
+    }
+  };
 
   // System Settings state
   const [settings, setSettings] = useState<SystemSettings>(() =>
@@ -84,7 +111,61 @@ export const AdminControlPage: React.FC = () => {
     AuthService.getAuditLogs()
   );
 
-  const courses = CourseService.getCourses();
+  // כל קורסי המוסד נטענים מה-backend (אדמין מקבל את כולם)
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [coursesError, setCoursesError] = useState('');
+  const [editingCourse, setEditingCourse] = useState<Course | null>(null);
+  const [courseForm, setCourseForm] = useState({
+    title: '',
+    code: '',
+    semester: '',
+    department: '',
+    lecturerId: '',
+  });
+  const [savingCourse, setSavingCourse] = useState(false);
+
+  const loadCourses = async () => {
+    try {
+      setCourses(await CourseService.fetchMyCoursesFromApi());
+      setCoursesError('');
+    } catch (err: any) {
+      setCoursesError(err?.message || 'לא ניתן לטעון את רשימת הקורסים מהשרת');
+    }
+  };
+
+  const lecturersList = usersList.filter((u) => u.role === ROLES.LECTURER);
+
+  const handleOpenEditCourse = (course: Course) => {
+    setEditingCourse(course);
+    setCourseForm({
+      title: course.title,
+      code: course.code,
+      semester: course.semester,
+      department: course.department,
+      lecturerId: course.lecturerId,
+    });
+  };
+
+  const handleSaveCourse = async () => {
+    if (!editingCourse) return;
+    setSavingCourse(true);
+    try {
+      await CourseService.updateCourseOnServer(editingCourse.id, {
+        title: courseForm.title,
+        code: courseForm.code,
+        semester: courseForm.semester,
+        department: courseForm.department,
+        lecturerId: courseForm.lecturerId || undefined,
+      });
+      await loadCourses();
+      setEditingCourse(null);
+      showToast('פרטי הקורס והמרצה האחראי עודכנו בהצלחה', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'עדכון הקורס נכשל', 'error');
+    } finally {
+      setSavingCourse(false);
+    }
+  };
 
   const mapBackendUser = (u: BackendUserRecord): User => ({
     id: u.id,
@@ -138,6 +219,7 @@ export const AdminControlPage: React.FC = () => {
 
   useEffect(() => {
     loadUsersFromBackend();
+    loadCourses();
     if (activeTab === 'users') {
       loadApprovedUsers();
     }
@@ -245,7 +327,17 @@ export const AdminControlPage: React.FC = () => {
     try {
       await updateUserRoleInApi(editingUser.id, targetRole);
 
+      // שיוך לקורסים בפועל (Supabase): מרצה -> מרצה אחראי של הקורס, סטודנט -> רישום לקורס
+      for (const courseId of targetCourseIds) {
+        if (targetRole === ROLES.LECTURER) {
+          await CourseService.updateCourseOnServer(courseId, { lecturerId: editingUser.id });
+        } else if (targetRole === ROLES.STUDENT) {
+          await enrollStudentInCourse(courseId, editingUser.id);
+        }
+      }
+
       await loadUsersFromBackend();
+      await loadCourses();
 
       AuthService.updateUserRole(currentUser.id, editingUser.id, targetRole, targetCourseIds);
       refreshUsers();
@@ -305,22 +397,22 @@ export const AdminControlPage: React.FC = () => {
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b border-slate-200 dark:border-slate-800 gap-4">
+      <div className="flex border-b border-slate-200 dark:border-slate-800 gap-4 overflow-x-auto">
         <button
-          onClick={() => setActiveTab('control')}
-          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 ${
+          onClick={() => handleSelectTab('control')}
+          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
             activeTab === 'control'
               ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
           <Activity className="w-4 h-4" />
-          <span>בקרת אנליטיקה והתראות (S4-T6)</span>
+          <span>בקרת אנליטיקה והתראות</span>
         </button>
 
         <button
-          onClick={() => setActiveTab('users')}
-          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 ${
+          onClick={() => handleSelectTab('users')}
+          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
             activeTab === 'users'
               ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
               : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -331,15 +423,15 @@ export const AdminControlPage: React.FC = () => {
         </button>
 
         <button
-          onClick={() => setActiveTab('audit')}
-          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 ${
+          onClick={() => handleSelectTab('audit')}
+          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
             activeTab === 'audit'
               ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
           <History className="w-4 h-4" />
-          <span>יומן ביקורת (Audit Log)</span>
+          <span>יומן פעולות</span>
         </button>
       </div>
 
@@ -451,31 +543,22 @@ export const AdminControlPage: React.FC = () => {
               </div>
             </form>
 
-            {/* SMTP Diagnostics */}
+            {/* Mail Delivery Configuration Status */}
             <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
               <div className="flex items-center gap-2">
                 <Server className="w-5 h-5 text-teal-600" />
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  בדיקת תקינות שרת דואר יוצא (SMTP Test)
+                  מצב שירות דואר יוצא (Resend / SMTP)
                 </h3>
               </div>
               <p className="text-xs text-slate-500">
-                בדיקת תקשורת עם שרת ה-SMTP לשליחת הודעות אימות, ציונים והתראות עידוד לסטודנטים.
+                שליחת הודעות דוא״ל להתראות מערכת מנוהלת בצד השרת דרך משתני סביבה מאובטחים בלבד.
               </p>
 
               <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>נתוני SMTP ובדיקת חיבור בזמן אמת אינם זמינים כרגע מהשרת.</span>
+                <span>נתוני ניטור דואר יוצא בזמן אמת אינם זמינים כרגע מהשרת.</span>
               </div>
-
-              <button
-                type="button"
-                disabled
-                className="w-full py-2.5 bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-bold rounded-xl flex items-center justify-center gap-2 cursor-not-allowed"
-              >
-                <Mail className="w-4 h-4" />
-                <span>בדיקת חיבור SMTP אינה זמינה בשרת כרגע</span>
-              </button>
             </div>
           </div>
 
@@ -802,6 +885,13 @@ export const AdminControlPage: React.FC = () => {
               </Link>
             </div>
 
+            {coursesError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 text-rose-700 text-xs">{coursesError}</div>
+            )}
+            {!coursesError && courses.length === 0 && (
+              <div className="text-xs text-slate-500">אין קורסים במערכת עדיין.</div>
+            )}
+
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {courses.map((course) => (
                 <div
@@ -820,16 +910,23 @@ export const AdminControlPage: React.FC = () => {
                   <div className="text-[11px] text-slate-500">
                     מרצה אחראי:{' '}
                     <strong className="text-slate-700 dark:text-slate-300">
-                      {course.lecturerName}
+                      {course.lecturerName || 'לא משויך'}
                     </strong>
                   </div>
                   <div className="flex items-center justify-between pt-1 text-[11px]">
-                    <span className="text-slate-400">{course.units.length} יחידות לימוד</span>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditCourse(course)}
+                      className="text-slate-600 dark:text-slate-300 hover:text-indigo-600 font-bold flex items-center gap-1"
+                    >
+                      <Edit2 className="w-3 h-3" />
+                      <span>עריכה ושיוך מרצה</span>
+                    </button>
                     <Link
                       to={`/courses/${course.id}`}
                       className="text-indigo-600 hover:underline font-bold"
                     >
-                      צפייה בסילבוס &larr;
+                      צפייה בקורס &larr;
                     </Link>
                   </div>
                 </div>
@@ -878,6 +975,73 @@ export const AdminControlPage: React.FC = () => {
         </div>
       )}
 
+      {/* Edit Course & Lecturer Modal */}
+      {editingCourse && (
+        <Modal
+          isOpen={Boolean(editingCourse)}
+          onClose={() => !savingCourse && setEditingCourse(null)}
+          title={`עריכת קורס — ${editingCourse.code}`}
+        >
+          <div className="space-y-3 text-xs">
+            {(
+              [
+                ['title', 'שם הקורס'],
+                ['code', 'קוד קורס'],
+                ['semester', 'סמסטר'],
+                ['department', 'מחלקה'],
+              ] as const
+            ).map(([field, label]) => (
+              <div key={field}>
+                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  {label}
+                </label>
+                <input
+                  value={courseForm[field]}
+                  onChange={(e) => setCourseForm({ ...courseForm, [field]: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                />
+              </div>
+            ))}
+
+            <div>
+              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                מרצה אחראי
+              </label>
+              <select
+                value={courseForm.lecturerId}
+                onChange={(e) => setCourseForm({ ...courseForm, lecturerId: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              >
+                {lecturersList.map((lec) => (
+                  <option key={lec.id} value={lec.id}>
+                    {lec.name} ({lec.email})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={savingCourse}
+                onClick={() => setEditingCourse(null)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                disabled={savingCourse || !courseForm.title.trim() || !courseForm.code.trim()}
+                onClick={handleSaveCourse}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold"
+              >
+                {savingCourse ? 'שומר...' : 'שמור שינויים'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
       {/* Edit User Role & Course Modal */}
       {editingUser && (
         <Modal
@@ -907,6 +1071,9 @@ export const AdminControlPage: React.FC = () => {
             <div>
               <div className="font-bold text-slate-700 dark:text-slate-300 mb-1.5">
                 שיוך לקורסים
+                <span className="block font-normal text-[11px] text-slate-400">
+                  מרצה: יהפוך למרצה האחראי של הקורס · סטודנט: יירשם לקורס
+                </span>
               </div>
               <div className="max-h-40 overflow-y-auto space-y-1.5 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5">
                 {courses.map((c) => (

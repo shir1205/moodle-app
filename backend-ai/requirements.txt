@@ -5,3 +5,6 @@ supabase==2.7.4
 google-genai
 pytest
 httpx
+pypdf
+python-docx
+python-pptx
