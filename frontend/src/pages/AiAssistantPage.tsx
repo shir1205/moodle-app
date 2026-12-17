@@ -8,12 +8,14 @@ import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { CourseService } from '../services/courseService';
 import { AiService } from '../services/aiService';
+import { AssignmentService } from '../services/assignmentService';
 import { AI_CONFIG, ROLES } from '../config/constants';
 import {
   AiChatMessage,
   SummaryResult,
   PracticeQuiz,
   AssignmentFeedbackResult,
+  Assignment,
   Course,
 } from '../types';
 import {
@@ -239,6 +241,9 @@ export const AiAssistantPage: React.FC = () => {
   const [feedbackLoading, setFeedbackLoading] = useState(false);
   const [feedbackResult, setFeedbackResult] = useState<AssignmentFeedbackResult | null>(null);
   const [feedbackNotice, setFeedbackNotice] = useState('');
+  // Story 3.3: feedback on a real assignment (and the student's own submission)
+  const [feedbackAssignments, setFeedbackAssignments] = useState<Assignment[]>([]);
+  const [feedbackAssignmentId, setFeedbackAssignmentId] = useState('');
 
   // Auto scroll chat
   useEffect(() => {
@@ -393,19 +398,53 @@ export const AiAssistantPage: React.FC = () => {
     }
   };
 
+  // Story 3.3: the course's real assignments for the feedback tab
+  useEffect(() => {
+    setFeedbackAssignmentId('');
+    setFeedbackAssignments([]);
+    if (activeTab !== 'feedback' || !selectedCourseId) return;
+    let active = true;
+    AssignmentService.getAssignmentsFromApi(selectedCourseId)
+      .then((list) => {
+        if (active) setFeedbackAssignments(list.filter((a) => a.status === 'published'));
+      })
+      .catch(() => {
+        if (active) setFeedbackAssignments([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, selectedCourseId]);
+
+  const selectedFeedbackAssignment = feedbackAssignments.find((a) => a.id === feedbackAssignmentId);
+
+  const handleFeedbackAssignmentChange = (assignmentId: string) => {
+    setFeedbackAssignmentId(assignmentId);
+    setFeedbackResult(null);
+    setFeedbackNotice('');
+    const assignment = feedbackAssignments.find((a) => a.id === assignmentId);
+    setFeedbackPrompt(assignment ? `${assignment.title}\n${assignment.instructions}`.trim() : '');
+  };
+
   // Handle Assignment Feedback Submit
   const handleFeedbackSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!feedbackSolution.trim() || feedbackLoading) return;
+    // with an assignment selected, an empty solution means "use my submission file"
+    if ((!feedbackSolution.trim() && !feedbackAssignmentId) || feedbackLoading) return;
 
     setFeedbackLoading(true);
     setFeedbackNotice('');
     try {
-      const res = await AiService.evaluateAssignmentDraft(feedbackPrompt, feedbackSolution);
+      const res = await AiService.evaluateAssignmentDraft(feedbackPrompt, feedbackSolution, {
+        courseId: selectedCourseId || undefined,
+        assignmentId: feedbackAssignmentId || undefined,
+      });
       setFeedbackResult(res.feedback);
       if (res.warning) setFeedbackNotice(res.warning);
-    } catch {
-      setFeedbackNotice(AI_CONFIG.BUSY_FALLBACK_MESSAGE);
+    } catch (error) {
+      // no demo feedback – only a clear message
+      setFeedbackResult(null);
+      setFeedbackNotice((error as Error)?.message || AI_CONFIG.BUSY_FALLBACK_MESSAGE);
     } finally {
       setFeedbackLoading(false);
     }
@@ -1010,6 +1049,33 @@ export const AiAssistantPage: React.FC = () => {
             <form onSubmit={handleFeedbackSubmit} className="space-y-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  מטלה מהקורס (לא חובה)
+                </label>
+                <select
+                  value={feedbackAssignmentId}
+                  onChange={(e) => handleFeedbackAssignmentChange(e.target.value)}
+                  className="w-full p-2.5 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+                >
+                  <option value="">
+                    {feedbackAssignments.length ? 'בלי מטלה – אדביק שאלה ופתרון בעצמי' : 'אין מטלות פתוחות בקורס הזה'}
+                  </option>
+                  {feedbackAssignments.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.title}
+                    </option>
+                  ))}
+                </select>
+                {selectedFeedbackAssignment && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {selectedFeedbackAssignment.mySubmission
+                      ? `אם לא תדביקי פתרון, המשוב יינתן על קובץ ההגשה שלך: ${selectedFeedbackAssignment.mySubmission.file_name}`
+                      : 'עוד לא הגשת את המטלה הזו, ולכן צריך להדביק את הפתרון למטה.'}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   שאלת המטלה / דרישות הפתרון
                 </label>
                 <textarea
@@ -1023,11 +1089,11 @@ export const AiAssistantPage: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  הפתרון או הקוד שכתבת <span className="text-rose-500">*</span>
+                  הפתרון או הקוד שכתבת {!feedbackAssignmentId && <span className="text-rose-500">*</span>}
                 </label>
                 <textarea
                   rows={6}
-                  required
+                  required={!feedbackAssignmentId}
                   value={feedbackSolution}
                   onChange={(e) => setFeedbackSolution(e.target.value)}
                   placeholder="הדבק כאן את פונקציית הקוד או את הפתרון הכתוב שברצונך לבדוק..."
@@ -1038,7 +1104,7 @@ export const AiAssistantPage: React.FC = () => {
               <div className="flex justify-end">
                 <button
                   type="submit"
-                  disabled={!feedbackSolution.trim() || feedbackLoading}
+                  disabled={(!feedbackSolution.trim() && !feedbackAssignmentId) || feedbackLoading}
                   className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors flex items-center gap-2 shadow-sm disabled:opacity-50"
                 >
                   {feedbackLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}

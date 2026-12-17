@@ -14,8 +14,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from google import genai
 from pydantic import BaseModel
 
-from ai_limits import AI_TIMEOUT_SECONDS, FALLBACK_NOTICES, call_with_timeout, classify_error
+from ai_limits import (  # noqa: E402
+    AI_TIMEOUT_SECONDS,
+    FALLBACK_NOTICES,
+    FEEDBACK_TIMEOUT_SECONDS,
+    ai_timeout,
+    call_with_timeout,
+    classify_error,
+)
 from fallback import safe_generate
+import assignment_data  # noqa: E402
 from course_materials import NO_MATERIALS_NOTICE, get_course_materials, materials_prompt_block
 from mock_data import get_mock_conversation, save_mock_turn
 from navigation import find_destination, is_navigation_question
@@ -273,10 +281,12 @@ def get_conversation_history(
 
 
 class FeedbackRequest(BaseModel):
-    question: str
-    solution: str
+    question: str = ""
+    solution: str = ""
     course_id: str | None = None
     assignment_id: str | None = None
+    # סיפור 3.3: משוב על הגשה אמיתית. בלי פתרון מודבק – נקרא קובץ ההגשה מ-Supabase
+    submission_id: str | None = None
 
 
 class LogicalError(BaseModel):
@@ -332,6 +342,51 @@ def _extract_json_block(text: str) -> dict:
     return json.loads(cleaned[start : end + 1])
 
 
+
+# ---------------------------------------------------------------------------
+# סיפור 3.3: משוב על מטלה והגשה אמיתיות
+# ---------------------------------------------------------------------------
+NO_SUBMISSION_DETAIL = "לא נמצאה הגשה שלך למטלה הזו. אפשר להדביק את הפתרון ידנית."
+UNREADABLE_SUBMISSION_DETAIL = (
+    "לא ניתן היה לקרוא את קובץ ההגשה. אפשר להדביק את הפתרון ידנית."
+)
+
+
+def _load_real_assignment(
+    req: "FeedbackRequest", user: dict, question: str, solution: str
+) -> tuple[str, str, str | None]:
+    """משלים שאלה ופתרון מהמטלה וההגשה ב-Supabase. מחזיר (שאלה, פתרון, קורס)."""
+    submission = None
+    if req.submission_id:
+        submission = assignment_data.get_submission(req.submission_id)
+        if submission is None:
+            raise HTTPException(status_code=404, detail="ההגשה לא נמצאה")
+        if not assignment_data.can_use_submission(submission, user):
+            raise HTTPException(status_code=403, detail="אין לך הרשאה לצפות בהגשה זו")
+
+    assignment_id = req.assignment_id or (submission or {}).get("assignment_id")
+    assignment = assignment_data.get_assignment(assignment_id) if assignment_id else None
+    if req.assignment_id and assignment is None:
+        raise HTTPException(status_code=404, detail="המטלה לא נמצאה")
+
+    course_id = req.course_id or (assignment or {}).get("course_id")
+    if not question and assignment:
+        question = assignment_data.assignment_question(assignment)
+
+    if not solution:
+        if submission is None and assignment is not None:
+            submission = assignment_data.find_student_submission(
+                assignment["id"], _user_id(user)
+            )
+            if submission is None:
+                raise HTTPException(status_code=400, detail=NO_SUBMISSION_DETAIL)
+        if submission is not None:
+            solution = assignment_data.submission_text(submission)
+            if not solution:
+                raise HTTPException(status_code=400, detail=UNREADABLE_SUBMISSION_DETAIL)
+    return question, solution, course_id
+
+
 @app.post("/api/ai/feedback", response_model=FeedbackResponse)
 def ai_feedback(
     req: FeedbackRequest,
@@ -340,6 +395,13 @@ def ai_feedback(
     """Story 69 (3.3.1): משוב ראשוני על פתרון | Story 70 (3.3.2): זיהוי טעויות לוגיות"""
     question_text = (req.question or "").strip()
     solution_text = (req.solution or "").strip()
+    course_id = req.course_id
+
+    # סיפור 3.3: השאלה וההגשה מגיעות מהמטלה האמיתית כשהן לא הודבקו ידנית
+    if req.assignment_id or req.submission_id:
+        question_text, solution_text, course_id = _load_real_assignment(
+            req, current_user, question_text, solution_text
+        )
 
     # אם חסרה שאלה או פתרון — לא שולחים בקשה לשירות ה-AI
     if not question_text and not solution_text:
@@ -360,11 +422,11 @@ def ai_feedback(
 
     no_materials_note: str | None = None
     materials_text = ""
-    if req.course_id:
-        materials_text = materials_prompt_block(get_course_materials(req.course_id))
+    if course_id:
+        materials_text = materials_prompt_block(get_course_materials(course_id))
         if not materials_text:
             no_materials_note = (
-                f"לא נמצאו חומרי לימוד עבור הקורס ({req.course_id}); "
+                f"לא נמצאו חומרי לימוד עבור הקורס ({course_id}); "
                 "המשוב מבוסס על השאלה והפתרון בלבד."
             )
 
@@ -396,7 +458,8 @@ def ai_feedback(
     )
 
     try:
-        raw_text = ask_gemini(prompt)
+        with ai_timeout(FEEDBACK_TIMEOUT_SECONDS):
+            raw_text = ask_gemini(prompt)
         parsed = _extract_json_block(raw_text)
 
         positive_points = remove_grading([
@@ -432,7 +495,7 @@ def ai_feedback(
 
         return FeedbackResponse(
             user_id=str(current_user.get("user_id", "")),
-            course_id=req.course_id,
+            course_id=course_id,
             assignment_id=req.assignment_id,
             positive_points=positive_points,
             logical_errors=logical_errors,
@@ -444,6 +507,7 @@ def ai_feedback(
         raise
     except Exception as error:
         reason = classify_error(error)  # סיפור 79: timeout / rate_limit / unavailable
+        logger.warning("Feedback fallback (%s): %r", reason, error)
         notice = FALLBACK_NOTICES.get(reason, "").strip()
         fallback_line = (
             f"{notice} " if notice else ""
@@ -457,7 +521,7 @@ def ai_feedback(
 
         return FeedbackResponse(
             user_id=str(current_user.get("user_id", "")),
-            course_id=req.course_id,
+            course_id=course_id,
             assignment_id=req.assignment_id,
             positive_points=[],
             logical_errors=[],
