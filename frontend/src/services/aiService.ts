@@ -242,13 +242,18 @@ export class AiService {
    */
   static async evaluateAssignmentDraft(
     assignmentPrompt: string,
-    studentSolution: string
+    studentSolution: string,
+    options: { courseId?: string; assignmentId?: string } = {}
   ): Promise<{ feedback: AssignmentFeedbackResult; isFallback: boolean; warning?: string }> {
-    let feedbackWarning: string | undefined;
+    // Story 3.3: with an assignment the server reads the real instructions and,
+    // when no solution was pasted, the student's own submission file.
+    // No canned demo feedback: on failure the page shows a clear message only.
     try {
       const res = await this.callAiBackend('/api/ai/feedback', {
         question: assignmentPrompt,
         solution: studentSolution,
+        course_id: options.courseId || undefined,
+        assignment_id: options.assignmentId || undefined,
       });
       return {
         feedback: {
@@ -264,31 +269,8 @@ export class AiService {
         warning: res.is_fallback ? AI_CONFIG.BUSY_FALLBACK_MESSAGE : undefined,
       };
     } catch (error) {
-      feedbackWarning = warningFor(error);
+      throw new Error(warningFor(error));
     }
-
-    return {
-      feedback: {
-        strengths: [
-          'כתיבה קריאה ומובנית היטב עם שמות משתנים אינדיקטיביים',
-          'כיסוי נכון של המקרה הנפוץ ביותר של הבעיה',
-          'שימוש נכון בפונקציות עזר שמפחיתות שכפול קוד',
-        ],
-        possibleMistakes: [
-          'לא נבדק מקרה קצה שבו הקלט הוא רשימה ריקה או מכיל איבר בודד',
-          'במקרה של ערכי קלט כפולים, סדר השליפה אינו מובטח',
-          'סיבוכיות הזיכרון גבוהה מהנדרש עקב יצירת עותקים מיותרים של הרשימה',
-        ],
-        improvementSuggestions: [
-          'הוסף שורת תנאי מקדים בתחילת הפונקציה: if not data: return []',
-          'שקול שימוש ב-Generator במקום בניית רשימה מלאה בזיכרון',
-          'מומלץ להוסיף הערות תיעוד Docstrings המסבירות את מבנה הטיפוסים',
-        ],
-        summaryNote: 'הפתרון מציג כיוון מחשבה מעולה והבנה טובה של העקרונות. טיפול במקרי הקצה יביא את העבודה לרמת שלמות לקראת ההגשה הסופית.',
-      },
-      isFallback: true,
-      warning: feedbackWarning,
-    };
   }
 
   /**

@@ -87,7 +87,7 @@ def test_extracts_text_from_pptx():
     assert "שקף 1: רקורסיה" in text and "שקף 2: תנאי עצירה" in text
 
 
-@pytest.mark.parametrize("data,file_type", [(b"not a real pdf", "PDF"), (b"x", "DOCX"), (b"abc", "TXT"), (b"", "PDF")])
+@pytest.mark.parametrize("data,file_type", [(b"not a real pdf", "PDF"), (b"x", "DOCX"), (b"abc", "EXE"), (b"", "PDF")])
 def test_broken_or_unknown_file_returns_empty(data, file_type):
     assert extract_text(data, file_type) == ""
 
