@@ -122,3 +122,37 @@ def test_trigger_without_authorization_skips_cleanly(caplog):
         "missing Authorization header" in rec.message
         for rec in caplog.records
     )
+
+
+def test_trigger_default_and_custom_timeout_for_render(monkeypatch):
+    monkeypatch.delenv("NOTIFICATION_TRIGGER_TIMEOUT", raising=False)
+    assert notification_trigger.get_trigger_timeout_seconds() == 25.0
+
+    captured_timeout = {}
+    fake_resp = MagicMock()
+    fake_resp.read.return_value = b'{"notifications_created": 2, "emails_sent": 1}'
+    fake_cm = MagicMock()
+    fake_cm.__enter__.return_value = fake_resp
+    fake_cm.__exit__.return_value = False
+
+    def fake_urlopen(req, timeout=None):
+        captured_timeout["timeout"] = timeout
+        captured_timeout["url"] = req.full_url
+        return fake_cm
+
+    with patch("notification_trigger.urllib.request.urlopen", side_effect=fake_urlopen):
+        res = notification_trigger.trigger_assignment_published_notifications(
+            course_id="course-1",
+            assignment_id="assign-render-1",
+            assignment_title="מטלת Render",
+            authorization="Bearer valid-jwt",
+        )
+
+    assert res["triggered"] is True
+    assert captured_timeout["timeout"] == 25.0
+
+    monkeypatch.setenv("NOTIFICATION_TRIGGER_TIMEOUT", "40")
+    assert notification_trigger.get_trigger_timeout_seconds() == 40.0
+
+    monkeypatch.setenv("NOTIFICATION_TRIGGER_TIMEOUT", "invalid")
+    assert notification_trigger.get_trigger_timeout_seconds() == 25.0

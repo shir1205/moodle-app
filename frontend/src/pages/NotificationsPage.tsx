@@ -7,7 +7,11 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { NotificationService } from '../services/notificationService';
+import {
+  NotificationService,
+  formatEmbeddedIsoDates,
+  formatNotificationDateTime,
+} from '../services/notificationService';
 import { getAuthToken } from '../services/apiClient';
 import { Notification, NotificationPreference, NotificationType } from '../types';
 import { EmptyState } from '../components/common/EmptyState';
@@ -352,11 +356,7 @@ export const NotificationsPage: React.FC = () => {
                       </h3>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="text-[11px] text-slate-400 tabular-nums">
-                          {new Date(notif.createdAt).toLocaleDateString('he-IL')} ·{' '}
-                          {new Date(notif.createdAt).toLocaleTimeString('he-IL', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
+                          {formatNotificationDateTime(notif.createdAt)}
                         </span>
                         {/* Blue dot for unread status */}
                         {!notif.isRead && (
@@ -368,7 +368,7 @@ export const NotificationsPage: React.FC = () => {
                       </div>
                     </div>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                      {notif.content}
+                      {formatEmbeddedIsoDates(notif.content)}
                     </p>
 
                     {/* Delivery channel badge */}
@@ -382,7 +382,7 @@ export const NotificationsPage: React.FC = () => {
                           )}
                         </span>
                       ) : (
-                        <span>התראה באתר בלבד</span>
+                        <span>התראה במערכת</span>
                       )}
                     </div>
                   </div>

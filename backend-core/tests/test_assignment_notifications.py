@@ -1,11 +1,13 @@
-"""Unit tests for Story 7.8 (#232): assignment-published notifications & email delivery."""
+"""Unit tests for Story 7.8 (#232) & Sprint 3 4.2 (#289): assignment-published notifications & email delivery."""
 
+import json
 import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
+from assignment_notifications_router import format_due_date_clean
 import email_service
 from main import app, create_access_token
 
@@ -44,6 +46,9 @@ class FakeTable:
     def in_(self, *_args, **_kwargs):
         return self
 
+    def limit(self, *_args, **_kwargs):
+        return self
+
     def insert(self, row):
         self._mode = "insert"
         self._pending_insert = row
@@ -65,12 +70,15 @@ class FakeSupabase:
         enrollments_error=None,
         users=None,
         preferences=None,
+        courses=None,
+        courses_error=None,
     ):
         self.inserted_notifications: list[dict] = []
         self._tables = {
             "enrollments": FakeTable(rows=enrollments, error=enrollments_error),
             "users": FakeTable(rows=users),
             "notification_preferences": FakeTable(rows=preferences),
+            "courses": FakeTable(rows=courses, error=courses_error),
             "notifications": FakeTable(inserted_log=self.inserted_notifications),
         }
 
@@ -84,7 +92,7 @@ def _sample_payload() -> dict:
         "assignment_id": "assign-1234",
         "assignment_title": "מטלה 3 - גרפים",
         "course_name": "מבני נתונים",
-        "due_date": "2026-12-20T23:59:00+00:00",
+        "due_date": "2026-12-25T21:59:00+00:00",
     }
 
 
@@ -100,6 +108,16 @@ def test_assignment_published_forbids_student_403():
         headers=auth_header(user_id=STUDENT_1_UUID, email="s1@demo.ac.il", role="student"),
     )
     assert res.status_code == 403
+
+
+def test_format_due_date_clean_variants():
+    # 21:59 UTC in winter (UTC+2 Israel) -> 23:59 numeric DD/MM/YYYY HH:MM
+    assert format_due_date_clean("2026-12-25T21:59:00+00:00") == "25/12/2026 23:59"
+    assert format_due_date_clean("2026-12-25T10:30:00Z") == "25/12/2026 12:30"
+    assert format_due_date_clean("2026-12-25T18:05:00") == "25/12/2026 18:05"
+    assert format_due_date_clean(None) is None
+    assert format_due_date_clean("   ") is None
+    assert format_due_date_clean("invalid-date-value") is None
 
 
 def test_assignment_published_creates_notifications_and_respects_email_preferences():
@@ -126,6 +144,8 @@ def test_assignment_published_creates_notifications_and_respects_email_preferenc
 
     def fake_send_email(to_email: str, subject: str, body_text: str):
         sent_to.append(to_email)
+        assert "25/12/2026 23:59" in body_text
+        assert "T21:59" not in body_text
         return email_service.EmailResult(status="sent", provider="resend")
 
     with (
@@ -145,7 +165,7 @@ def test_assignment_published_creates_notifications_and_respects_email_preferenc
     assert body["emails_failed"] == 0
     assert body["emails_skipped"] == 1
 
-    # Verify exact DB columns (no 'type' column) and lecturer exclusion
+    # Verify exact DB columns (no 'type' column), formatted numeric date, and lecturer exclusion
     assert len(fake_db.inserted_notifications) == 3
     notified_ids = [row["user_id"] for row in fake_db.inserted_notifications]
     assert notified_ids == [STUDENT_1_UUID, STUDENT_2_UUID, STUDENT_3_UUID]
@@ -155,9 +175,109 @@ def test_assignment_published_creates_notifications_and_respects_email_preferenc
         assert row["is_read"] is False
         assert row["link"] == "/courses/course-cs101"
         assert "מטלה 3 - גרפים" in row["title"]
+        assert "25/12/2026 23:59" in row["message"]
+        assert "2026-12-25T" not in row["message"]
 
     # Only opted-in (True) and default-opt-in (no row) received email
     assert sent_to == ["s1@demo.ac.il", "s3@demo.ac.il"]
+
+
+def test_resolves_course_name_from_courses_table_and_sends_resend_email(monkeypatch):
+    fake_db = FakeSupabase(
+        enrollments=[
+            {"course_id": "course-cs101", "user_id": STUDENT_1_UUID, "role": "student"},
+        ],
+        users=[
+            {"id": STUDENT_1_UUID, "email": "s1@demo.ac.il", "full_name": "סטודנט 1", "role": "student"},
+        ],
+        preferences=[
+            {"user_id": STUDENT_1_UUID, "new_assignment_email": True},
+        ],
+        courses=[
+            {"id": "course-cs101", "code": "CS101", "title": "מבוא למדעי המחשב"},
+        ],
+    )
+
+    monkeypatch.setenv("RESEND_API_KEY", "re_live_mock_key")
+    monkeypatch.setenv("EMAIL_FROM", "CampuScope <noreply@campuscope.ac.il>")
+
+    captured_requests: list[dict] = []
+    fake_response = MagicMock()
+    fake_response.status = 200
+    fake_cm = MagicMock()
+    fake_cm.__enter__.return_value = fake_response
+    fake_cm.__exit__.return_value = False
+
+    def fake_urlopen(req, timeout=None):
+        captured_requests.append(json.loads(req.data.decode("utf-8")))
+        return fake_cm
+
+    payload_without_course_name = {
+        "course_id": "course-cs101",
+        "assignment_id": "assign-5555",
+        "assignment_title": "מטלה 4 - עצים בינאריים",
+        "due_date": "2026-12-30T20:00:00Z",
+    }
+
+    with (
+        patch("assignment_notifications_router.get_supabase", return_value=fake_db),
+        patch("email_service.urllib.request.urlopen", side_effect=fake_urlopen),
+    ):
+        res = client.post(
+            "/notifications/assignment-published",
+            json=payload_without_course_name,
+            headers=auth_header(),
+        )
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["notifications_created"] == 1
+    assert body["emails_sent"] == 1
+    assert body["emails_failed"] == 0
+
+    inserted = fake_db.inserted_notifications[0]
+    assert "מבוא למדעי המחשב (CS101)" in inserted["title"]
+    assert "30/12/2026 22:00" in inserted["message"]
+    assert "2026-12-30T" not in inserted["message"]
+
+    assert len(captured_requests) == 1
+    assert captured_requests[0]["to"] == ["s1@demo.ac.il"]
+    assert "30/12/2026 22:00" in captured_requests[0]["text"]
+
+
+def test_missing_or_invalid_due_date_does_not_fail():
+    fake_db = FakeSupabase(
+        enrollments=[
+            {"course_id": "course-cs101", "user_id": STUDENT_1_UUID, "role": "student"},
+        ],
+        users=[
+            {"id": STUDENT_1_UUID, "email": "s1@demo.ac.il", "full_name": "סטודנט 1", "role": "student"},
+        ],
+        preferences=[
+            {"user_id": STUDENT_1_UUID, "new_assignment_email": False},
+        ],
+        courses_error=RuntimeError("courses table RLS warning"),
+    )
+
+    payload = {
+        "course_id": "course-cs101",
+        "assignment_id": "assign-nodate",
+        "assignment_title": "מטלה ללא תאריך תקין",
+        "due_date": "bad-date",
+    }
+
+    with patch("assignment_notifications_router.get_supabase", return_value=fake_db):
+        res = client.post(
+            "/notifications/assignment-published",
+            json=payload,
+            headers=auth_header(),
+        )
+
+    assert res.status_code == 200
+    assert res.json()["notifications_created"] == 1
+    msg = fake_db.inserted_notifications[0]["message"]
+    assert "bad-date" not in msg
+    assert "מועד הגשה" not in msg
 
 
 def test_email_failure_does_not_fail_notifications_and_logs_error(monkeypatch, caplog):
@@ -196,7 +316,6 @@ def test_email_failure_does_not_fail_notifications_and_logs_error(monkeypatch, c
     assert body["emails_sent"] == 0
     assert body["emails_failed"] == 1
     assert any("SMTP email delivery failed" in rec.message for rec in caplog.records)
-    # Secret password must never appear in logs
     assert all("super-secret-password" not in rec.message for rec in caplog.records)
 
 
