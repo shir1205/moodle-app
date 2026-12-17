@@ -16,6 +16,79 @@ import { authFetch, authFetchOrThrow, extractApiErrorMessage, getAuthToken } fro
 
 const SEED_NOTIFICATION_IDS = new Set(SEED_NOTIFICATIONS.map((n) => n.id));
 
+const EMBEDDED_ISO_DATETIME_REGEX =
+  /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?\b/g;
+
+/**
+ * Format an ISO / timestamp string into clean numeric 'DD/MM/YYYY HH:MM' (Israel timezone).
+ * Returns '—' safely when the value is missing or invalid.
+ */
+export function formatNotificationDateTime(raw?: string | null): string {
+  const cleaned = (raw ?? '').trim();
+  if (!cleaned) return '—';
+  const date = new Date(cleaned);
+  if (Number.isNaN(date.getTime())) return '—';
+
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Jerusalem',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+    const lookup: Record<string, string> = {};
+    for (const part of parts) {
+      lookup[part.type] = part.value;
+    }
+    const hour = lookup.hour === '24' ? '00' : lookup.hour;
+    if (lookup.day && lookup.month && lookup.year && hour && lookup.minute) {
+      return `${lookup.day}/${lookup.month}/${lookup.year} ${hour}:${lookup.minute}`;
+    }
+  } catch {
+    // Fallback to local clock components if timeZone is unsupported in environment
+  }
+
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  const hh = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
+}
+
+/**
+ * Replace raw ISO-8601 timestamps embedded inside legacy notification texts
+ * (e.g. '2026-12-25T21:59:00+00:00') with 'DD/MM/YYYY HH:MM'.
+ */
+export function formatEmbeddedIsoDates(text?: string | null): string {
+  if (!text) return '';
+  return text.replace(EMBEDDED_ISO_DATETIME_REGEX, (match) => {
+    const formatted = formatNotificationDateTime(match);
+    return formatted === '—' ? match : formatted;
+  });
+}
+
+function inferBackendNotificationType(row: BackendNotification): NotificationType {
+  const title = (row.title || '').trim();
+  const message = (row.message || '').trim();
+  if (title.includes('מטלה חדשה') || message.includes('פורסמה מטלה חדשה')) {
+    return 'assignment';
+  }
+  if (title.includes('ציון')) {
+    return 'grade';
+  }
+  if (title.includes('משוב AI')) {
+    return 'ai_feedback';
+  }
+  if (title.includes('תזכורת')) {
+    return 'reminder';
+  }
+  return 'lecturer_message';
+}
+
 interface BackendNotification {
   id: number | string;
   user_id: string;
@@ -54,9 +127,9 @@ export class NotificationService {
     return {
       id: String(row.id),
       userId: row.user_id,
-      type: 'lecturer_message',
+      type: inferBackendNotificationType(row),
       title: row.title,
-      content: row.message,
+      content: formatEmbeddedIsoDates(row.message),
       link: row.link ?? undefined,
       isRead: Boolean(row.is_read),
       createdAt: row.created_at,
