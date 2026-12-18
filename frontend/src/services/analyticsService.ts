@@ -24,8 +24,43 @@ interface BackendAtRiskStudent {
   missed_assignments_count: number;
   risk_reasons: string[];
   course_id?: string | null;
+  course_title?: string | null;
   courses?: string[];
   severity?: 'high' | 'medium';
+}
+
+export interface CourseAnalyticsAssignmentItem {
+  id: string;
+  title: string;
+  due_date: string | null;
+}
+
+export interface CourseAnalyticsHistogramBin {
+  range: string;
+  count: number;
+}
+
+export interface CourseAnalyticsTrendItem {
+  week: string;
+  count: number;
+  total_expected: number;
+}
+
+export interface CourseAnalyticsResponse {
+  course_id: string;
+  course_code: string | null;
+  course_title: string;
+  assignment_id: string | null;
+  enrolled_students_count: number;
+  class_average: number | null;
+  class_median: number | null;
+  graded_submissions_count: number;
+  submissions_count: number;
+  submission_rate_percent: number;
+  has_graded_data: boolean;
+  histogram: CourseAnalyticsHistogramBin[];
+  weekly_submission_trends: CourseAnalyticsTrendItem[];
+  assignments: CourseAnalyticsAssignmentItem[];
 }
 
 export interface StudentAssignmentProgressItem {
@@ -352,11 +387,13 @@ export class AnalyticsService {
     const course = resolvedCourseId
       ? CourseService.getCourseById(resolvedCourseId)
       : undefined;
-    const courseTitle = course
-      ? `${course.code} - ${course.title}`
-      : row.courses && row.courses.length > 0
-      ? row.courses.join(', ')
-      : resolvedCourseId || 'כלל הקורסים';
+    const courseTitle =
+      row.course_title ||
+      (course
+        ? `${course.code} - ${course.title}`
+        : row.courses && row.courses.length > 0
+        ? row.courses.join(', ')
+        : resolvedCourseId || 'כלל הקורסים');
 
     const avg =
       row.average_grade !== null && row.average_grade !== undefined
@@ -378,6 +415,44 @@ export class AnalyticsService {
           ? 'high'
           : 'medium',
     };
+  }
+
+  /**
+   * Fetch live course analytics for lecturer/admin dashboard (GET /analytics/course/{course_id}).
+   */
+  static async fetchCourseAnalytics(
+    courseId: string,
+    assignmentId?: string
+  ): Promise<CourseAnalyticsResponse> {
+    if (!getAuthToken()) {
+      throw new Error('יש להתחבר לחשבון מרצה מאומת כדי לצפות באנליטיקת הקורס');
+    }
+
+    const query =
+      assignmentId && assignmentId !== 'all'
+        ? `?assignment_id=${encodeURIComponent(assignmentId)}`
+        : '';
+    const response = await authFetchOrThrow(
+      `/analytics/course/${encodeURIComponent(courseId)}${query}`,
+      { method: 'GET' },
+      'לא ניתן להתחבר לשרת האנליטיקה כרגע — בדוק שהשרת פעיל ונסה שוב'
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        await extractApiErrorMessage(response, 'שגיאה בטעינת נתוני האנליטיקה של הקורס', {
+          unauthorized: 'פג תוקף ההתחברות — יש להתחבר מחדש כדי לצפות בנתוני הקורס',
+          forbidden: 'אין לך הרשאה לצפות באנליטיקת הקורס (מיועד למרצה או מנהל בלבד)',
+        })
+      );
+    }
+
+    const data: unknown = await response.json();
+    if (!data || typeof data !== 'object' || !Array.isArray((data as CourseAnalyticsResponse).histogram)) {
+      throw new Error('התקבלה תגובה לא צפויה משרת האנליטיקה');
+    }
+
+    return data as CourseAnalyticsResponse;
   }
 
   /**
