@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { CourseService } from '../services/courseService';
 import {
@@ -13,6 +13,7 @@ import {
 } from '../services/analyticsService';
 import { AiService } from '../services/aiService';
 import { AI_CONFIG } from '../config/constants';
+import { Course } from '../types';
 import {
   BarChart,
   Bar,
@@ -39,11 +40,6 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 
-const resolveCourseLabel = (courseId: string): string => {
-  const localCourse = CourseService.getCourseById(courseId);
-  return localCourse ? `${localCourse.code} - ${localCourse.title}` : courseId;
-};
-
 const formatDate = (raw: string | null, withTime = false): string => {
   if (!raw) return '—';
   const d = new Date(raw);
@@ -52,8 +48,9 @@ const formatDate = (raw: string | null, withTime = false): string => {
 };
 
 export const StudentDashboardPage: React.FC = () => {
-  const { currentUser } = useAuth();
+  const { currentUser, role } = useAuth();
 
+  const [apiCourses, setApiCourses] = useState<Course[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<string>('all');
   const [chartView, setChartView] = useState<'assignments' | 'courses'>('assignments');
   const [progress, setProgress] = useState<StudentProgressResponse | null>(null);
@@ -65,6 +62,56 @@ export const StudentDashboardPage: React.FC = () => {
   const [aiTip, setAiTip] = useState<string>('');
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState<boolean>(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+
+    CourseService.fetchMyCoursesFromApi(controller.signal)
+      .then((fetched) => {
+        if (active) {
+          setApiCourses(fetched);
+        }
+      })
+      .catch((err: any) => {
+        if (active && err?.name !== 'AbortError') {
+          setApiCourses([]);
+        }
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [currentUser?.id, role]);
+
+  const coursesByKey = useMemo(() => {
+    const map = new Map<string, Course>();
+    apiCourses.forEach((c) => {
+      map.set(c.id, c);
+      map.set(c.id.toLowerCase(), c);
+      if (c.code) {
+        map.set(c.code, c);
+        map.set(c.code.toLowerCase(), c);
+      }
+    });
+    return map;
+  }, [apiCourses]);
+
+  const resolveCourseLabel = useCallback(
+    (courseId: string): string => {
+      const normalized = (courseId || '').trim();
+      const matched =
+        coursesByKey.get(normalized) ||
+        coursesByKey.get(normalized.toLowerCase());
+      if (matched) {
+        return `${matched.code} - ${matched.title}`;
+      }
+      const localCourse = CourseService.getCourseById(normalized);
+      return localCourse ? `${localCourse.code} - ${localCourse.title}` : normalized;
+    },
+    [coursesByKey]
+  );
 
   const loadDashboardData = useCallback(async (courseId: string) => {
     setLoading(true);
@@ -94,7 +141,47 @@ export const StudentDashboardPage: React.FC = () => {
     loadDashboardData(selectedCourseId);
   }, [selectedCourseId, loadDashboardData]);
 
-  const availableCourses = progress?.available_courses ?? comparison?.available_courses ?? [];
+  const availableCourses = useMemo(() => {
+    const backendCourses =
+      progress?.available_courses ?? comparison?.available_courses ?? [];
+    const ids: string[] = [];
+    const seenIds = new Set<string>();
+    const coveredCourseKeys = new Set<string>();
+
+    const markCovered = (course?: Course) => {
+      if (!course) return;
+      coveredCourseKeys.add(course.id.toLowerCase());
+      if (course.code) coveredCourseKeys.add(course.code.toLowerCase());
+    };
+
+    backendCourses.forEach((rawCid) => {
+      const cid = (rawCid || '').trim();
+      if (!cid || seenIds.has(cid)) return;
+      seenIds.add(cid);
+      ids.push(cid);
+      markCovered(
+        coursesByKey.get(cid) || coursesByKey.get(cid.toLowerCase())
+      );
+    });
+
+    apiCourses.forEach((c) => {
+      const idKey = c.id.toLowerCase();
+      const codeKey = (c.code || '').toLowerCase();
+      if (
+        seenIds.has(c.id) ||
+        coveredCourseKeys.has(idKey) ||
+        (codeKey && coveredCourseKeys.has(codeKey))
+      ) {
+        return;
+      }
+      seenIds.add(c.id);
+      ids.push(c.id);
+      markCovered(c);
+    });
+
+    return ids;
+  }, [apiCourses, progress?.available_courses, comparison?.available_courses, coursesByKey]);
+
   const hasGradedAssignments = Boolean(progress?.has_grades);
   const hasComparisonData = Boolean(comparison?.has_enough_data);
 

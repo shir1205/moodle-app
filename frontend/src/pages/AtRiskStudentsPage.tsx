@@ -3,34 +3,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { CourseService } from '../services/courseService';
 import { AnalyticsService } from '../services/analyticsService';
 import { AiService } from '../services/aiService';
 import { NotificationService } from '../services/notificationService';
-import { AtRiskStudent } from '../types';
+import { AtRiskStudent, Course } from '../types';
 import { Modal } from '../components/common/Modal';
 import {
   AlertTriangle,
   Sparkles,
   Send,
-  CheckCircle2,
   BookOpen,
-  Filter,
   User,
-  Mail,
   Loader2,
-  Check,
 } from 'lucide-react';
 
 export const AtRiskStudentsPage: React.FC = () => {
-  const { currentUser } = useAuth();
+  const { currentUser, role } = useAuth();
   const { showToast } = useToast();
-  const lecturerId = currentUser?.id ?? '';
-  const courses = CourseService.getCoursesForUser(lecturerId, 'lecturer', currentUser?.assignedCourseIds || []);
 
+  const [courses, setCourses] = useState<Course[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<string>('all');
   const [atRiskStudents, setAtRiskStudents] = useState<AtRiskStudent[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -45,6 +40,59 @@ export const AtRiskStudentsPage: React.FC = () => {
   const [aiDraftNotice, setAiDraftNotice] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+
+    CourseService.fetchMyCoursesFromApi(controller.signal)
+      .then((fetched) => {
+        if (active) {
+          setCourses(fetched);
+        }
+      })
+      .catch((err: any) => {
+        if (active && err?.name !== 'AbortError') {
+          setCourses([]);
+        }
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [currentUser?.id, role]);
+
+  const coursesByKey = useMemo(() => {
+    const map = new Map<string, Course>();
+    courses.forEach((c) => {
+      map.set(c.id, c);
+      map.set(c.id.toLowerCase(), c);
+      if (c.code) {
+        map.set(c.code, c);
+        map.set(c.code.toLowerCase(), c);
+      }
+    });
+    return map;
+  }, [courses]);
+
+  const resolveCourseLabel = useCallback(
+    (courseId: string, fallbackTitle?: string): string => {
+      const normalized = (courseId || '').trim();
+      const matched =
+        coursesByKey.get(normalized) ||
+        coursesByKey.get(normalized.toLowerCase());
+      if (matched) {
+        return `${matched.code} - ${matched.title}`;
+      }
+      const localCourse = CourseService.getCourseById(normalized);
+      if (localCourse) {
+        return `${localCourse.code} - ${localCourse.title}`;
+      }
+      return fallbackTitle || normalized || 'קורס לא משויך';
+    },
+    [coursesByKey]
+  );
 
   const loadAtRiskStudents = useCallback(async () => {
     setIsLoading(true);
@@ -71,18 +119,19 @@ export const AtRiskStudentsPage: React.FC = () => {
   }, [loadAtRiskStudents]);
 
   const handleOpenDraftForStudent = async (student: AtRiskStudent) => {
+    const resolvedCourseTitle = resolveCourseLabel(student.courseId, student.courseTitle);
     setTargetStudent(student);
     setSendError(null);
     setAiDraftNotice(null);
     setDraftContent('');
     setShowDraftModal(true);
     setIsDrafting(true);
-    setDraftSubject(`פנייה אישית ממרצה הקורס - ${student.courseTitle}`);
+    setDraftSubject(`פנייה אישית ממרצה הקורס - ${resolvedCourseTitle}`);
 
     try {
       const res = await AiService.generateEncouragementDraft({
         studentName: student.studentName,
-        courseTitle: student.courseTitle,
+        courseTitle: resolvedCourseTitle,
         warningReason: student.warningReason,
         lecturerName: currentUser?.name || 'מרצה הקורס',
       });
@@ -110,10 +159,15 @@ export const AtRiskStudentsPage: React.FC = () => {
     setIsSending(true);
     setSendError(null);
 
+    const resolvedCourseTitle = resolveCourseLabel(
+      targetStudent.courseId,
+      targetStudent.courseTitle
+    );
+
     try {
       await NotificationService.sendEncouragementNotification({
         studentId: targetStudent.studentId,
-        title: draftSubject.trim() || `הודעת מרצה: ${targetStudent.courseTitle}`,
+        title: draftSubject.trim() || `הודעת מרצה: ${resolvedCourseTitle}`,
         message: draftContent.trim(),
         courseId: targetStudent.courseId,
         link: `/courses/${targetStudent.courseId}`,
@@ -140,7 +194,7 @@ export const AtRiskStudentsPage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
             <AlertTriangle className="w-6 h-6 text-rose-600" />
-            <span>מוקד מעקב סטודנטים בסיכון אקדמי (S4-T5)</span>
+            <span>מוקד מעקב סטודנטים בסיכון אקדמי</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
             אלגוריתם זיהוי אוטומטי לסטודנטים עם ממוצע מתחת לסף או צבירת 2+ מטלות חסרות, וניסוח מודרך של הודעות עידוד
@@ -248,7 +302,7 @@ export const AtRiskStudentsPage: React.FC = () => {
                       </div>
                     </td>
                     <td className="py-3 px-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                      {student.courseTitle}
+                      {resolveCourseLabel(student.courseId, student.courseTitle)}
                     </td>
                     <td className="py-3 px-3 font-bold tabular-nums text-rose-600 whitespace-nowrap">
                       {student.currentAverage > 0 ? student.currentAverage : 'טרם נבדק'}
@@ -313,7 +367,12 @@ export const AtRiskStudentsPage: React.FC = () => {
           )}
           <div className="p-3.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-900 dark:text-indigo-200 space-y-1">
             <div>
-              קורס: <strong>{targetStudent?.courseTitle}</strong>
+              קורס:{' '}
+              <strong>
+                {targetStudent
+                  ? resolveCourseLabel(targetStudent.courseId, targetStudent.courseTitle)
+                  : ''}
+              </strong>
             </div>
             <div>
               סיבת ההתראה: <strong>{targetStudent?.warningReason}</strong>
