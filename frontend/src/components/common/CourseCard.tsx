@@ -108,12 +108,14 @@ export const CourseCard: React.FC<CourseCardProps> = ({ course, progressPercent,
           )}
 
           {/* Quick AI Assistant cue */}
-          <div className="mt-3 flex items-center justify-end">
-            <span className="text-xs text-indigo-600 dark:text-indigo-400 font-medium inline-flex items-center gap-1 group-hover:underline">
-              <Sparkles className="w-3 h-3 text-indigo-500" />
-              <span>כניסה לקורס ולעוזר ה-AI &larr;</span>
-            </span>
-          </div>
+          {userRole === 'student' && (
+            <div className="mt-3 flex items-center justify-end">
+              <span className="text-xs text-indigo-600 dark:text-indigo-400 font-medium inline-flex items-center gap-1 group-hover:underline">
+                <Sparkles className="w-3 h-3 text-indigo-500" />
+                <span>כניסה לקורס ולעוזר ה-AI &larr;</span>
+              </span>
+            </div>
+          )}
         </div>
       </div>
     </Link>
