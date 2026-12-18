@@ -348,13 +348,15 @@ export class AnalyticsService {
   }
 
   private static mapAtRiskFromBackend(row: BackendAtRiskStudent): AtRiskStudent {
-    const resolvedCourseId = row.course_id || row.courses?.[0] || 'course-1';
-    const course = CourseService.getCourseById(resolvedCourseId);
+    const resolvedCourseId = row.course_id || row.courses?.[0] || '';
+    const course = resolvedCourseId
+      ? CourseService.getCourseById(resolvedCourseId)
+      : undefined;
     const courseTitle = course
-      ? course.title
+      ? `${course.code} - ${course.title}`
       : row.courses && row.courses.length > 0
       ? row.courses.join(', ')
-      : resolvedCourseId;
+      : resolvedCourseId || 'כלל הקורסים';
 
     const avg =
       row.average_grade !== null && row.average_grade !== undefined

@@ -11,6 +11,7 @@ import { AssignmentService } from '../services/assignmentService';
 import { AnalyticsService } from '../services/analyticsService';
 import { AiService } from '../services/aiService';
 import { AI_CONFIG } from '../config/constants';
+import { Course } from '../types';
 import { EmptyState } from '../components/common/EmptyState';
 import {
   BarChart,
@@ -37,13 +38,12 @@ import {
 } from 'lucide-react';
 
 export const LecturerDashboardPage: React.FC = () => {
-  const { currentUser } = useAuth();
-  const lecturerId = currentUser?.id || '';
-  const courses = CourseService.getCoursesForUser(lecturerId, 'lecturer', currentUser?.assignedCourseIds || []);
+  const { currentUser, role } = useAuth();
 
-  const [selectedCourseId, setSelectedCourseId] = useState<string>(
-    courses.length > 0 ? courses[0].id : ''
-  );
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [coursesLoading, setCoursesLoading] = useState<boolean>(true);
+  const [coursesError, setCoursesError] = useState<string | null>(null);
+  const [selectedCourseId, setSelectedCourseId] = useState<string>('');
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string>('all');
 
   // Live at-risk count from backend-core (GET /analytics/at-risk)
@@ -56,7 +56,36 @@ export const LecturerDashboardPage: React.FC = () => {
   const [insightsError, setInsightsError] = useState<string | null>(null);
   const [insightsLoading, setInsightsLoading] = useState<boolean>(false);
 
-  const selectedCourse = CourseService.getCourseById(selectedCourseId);
+  const loadCourses = useCallback(async (signal?: AbortSignal) => {
+    setCoursesLoading(true);
+    setCoursesError(null);
+    try {
+      const fetched = await CourseService.fetchMyCoursesFromApi(signal);
+      setCourses(fetched);
+      setSelectedCourseId((prev) => {
+        if (prev && fetched.some((c) => c.id === prev)) return prev;
+        return fetched.length > 0 ? fetched[0].id : '';
+      });
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        setCoursesError(err?.message || 'לא ניתן לטעון את הקורסים מהשרת כרגע.');
+        setCourses([]);
+        setSelectedCourseId('');
+      }
+    } finally {
+      if (!signal?.aborted) {
+        setCoursesLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadCourses(controller.signal);
+    return () => controller.abort();
+  }, [currentUser?.id, role, loadCourses]);
+
+  const selectedCourse = courses.find((c) => c.id === selectedCourseId);
   const assignments = AssignmentService.getAssignments(selectedCourseId);
   const analytics = AnalyticsService.getCourseAnalytics(selectedCourseId, selectedAssignmentId);
 
@@ -64,6 +93,7 @@ export const LecturerDashboardPage: React.FC = () => {
   const hasTrendsData = analytics.weeklySubmissionTrends.length > 0;
 
   const loadAtRiskCount = useCallback(async () => {
+    if (coursesLoading) return;
     if (!selectedCourseId) {
       setAtRiskCount(0);
       setAtRiskLoading(false);
@@ -85,7 +115,7 @@ export const LecturerDashboardPage: React.FC = () => {
     } finally {
       setAtRiskLoading(false);
     }
-  }, [selectedCourseId]);
+  }, [selectedCourseId, coursesLoading]);
 
   useEffect(() => {
     loadAtRiskCount();
@@ -121,6 +151,36 @@ export const LecturerDashboardPage: React.FC = () => {
       setInsightsLoading(false);
     }
   };
+
+  if (coursesLoading) {
+    return (
+      <div className="max-w-4xl mx-auto py-12 flex flex-col items-center justify-center gap-3 text-slate-500">
+        <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
+        <span className="text-sm font-medium">טוען את הקורסים ונתוני הדאשבורד מהשרת...</span>
+      </div>
+    );
+  }
+
+  if (coursesError) {
+    return (
+      <div className="max-w-4xl mx-auto py-8">
+        <div className="p-6 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-rose-900 dark:text-rose-200">
+          <div className="flex items-center gap-3">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+            <span className="text-sm font-medium">{coursesError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => loadCourses()}
+            className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>נסה שוב</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (courses.length === 0) {
     return (
