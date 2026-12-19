@@ -1,8 +1,7 @@
 /**
-- @license
-- SPDX-License-Identifier: Apache-2.0
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
  */
-
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -15,10 +14,12 @@ import {
   fetchAllUsersFromApi,
   updateUserRoleInApi,
   fetchApprovedUsersFromApi,
+  addApprovedUserToApi,
   importApprovedUsersCsvInApi,
   deleteApprovedUserFromApi,
   BackendUserRecord,
   ApprovedUserRecord,
+  ApprovedUserRole,
 } from '../services/adminApi';
 import { User, AuditLogEntry, SystemSettings, Course } from '../types';
 import { enrollStudentInCourse } from '../services/coursesApi';
@@ -105,6 +106,14 @@ export const AdminControlPage: React.FC = () => {
   const [csvText, setCsvText] = useState('');
   const [csvRowErrors, setCsvRowErrors] = useState<any[]>([]);
   const [importingCsv, setImportingCsv] = useState(false);
+
+  // Single Approved User form state (Story 1.5)
+  const [singleEmail, setSingleEmail] = useState('');
+  const [singleFullName, setSingleFullName] = useState('');
+  const [singleRole, setSingleRole] = useState<ApprovedUserRole>('student');
+  const [singleCourseCodes, setSingleCourseCodes] = useState('');
+  const [addingSingleUser, setAddingSingleUser] = useState(false);
+  const [singleUserError, setSingleUserError] = useState('');
 
   // Audit Log state
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() =>
@@ -245,6 +254,64 @@ export const AdminControlPage: React.FC = () => {
     );
   });
 
+  const handleAddSingleApprovedUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSingleUserError('');
+
+    const email = singleEmail.trim().toLowerCase();
+    const fullName = singleFullName.trim();
+    const parts = email.split('@');
+    const isValidEmail =
+      Boolean(email) &&
+      parts.length === 2 &&
+      Boolean(parts[0]) &&
+      parts[1].includes('.') &&
+      !parts[1].startsWith('.') &&
+      !parts[1].endsWith('.') &&
+      !parts[1].includes('..') &&
+      !email.includes(' ');
+
+    if (!isValidEmail) {
+      setSingleUserError('כתובת דוא״ל לא תקינה');
+      return;
+    }
+    if (!fullName) {
+      setSingleUserError('יש להזין שם מלא');
+      return;
+    }
+
+    const courseCodes = Array.from(
+      new Set(
+        singleCourseCodes
+          .split(/[;,|]/)
+          .map((code) => code.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    );
+
+    setAddingSingleUser(true);
+    try {
+      await addApprovedUserToApi({
+        email,
+        full_name: fullName,
+        role: singleRole,
+        course_codes: courseCodes,
+      });
+      setSingleEmail('');
+      setSingleFullName('');
+      setSingleRole('student');
+      setSingleCourseCodes('');
+      await loadApprovedUsers();
+      showToast(`${email} נוסף/עודכן ברשימה המאושרת בהצלחה!`, 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'שגיאה בהוספת המשתמש לרשימה המאושרת';
+      setSingleUserError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setAddingSingleUser(false);
+    }
+  };
+
   const handleCsvFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -259,7 +326,6 @@ export const AdminControlPage: React.FC = () => {
       showToast('יש לבחור קובץ CSV או להדביק תוכן CSV', 'error');
       return;
     }
-
     setImportingCsv(true);
     setCsvRowErrors([]);
     try {
@@ -322,11 +388,9 @@ export const AdminControlPage: React.FC = () => {
 
   const handleConfirmRoleChange = async () => {
     if (!editingUser || !currentUser) return;
-
     setSavingRole(true);
     try {
       await updateUserRoleInApi(editingUser.id, targetRole);
-
       // שיוך לקורסים בפועל (Supabase): מרצה -> מרצה אחראי של הקורס, סטודנט -> רישום לקורס
       for (const courseId of targetCourseIds) {
         if (targetRole === ROLES.LECTURER) {
@@ -335,10 +399,8 @@ export const AdminControlPage: React.FC = () => {
           await enrollStudentInCourse(courseId, editingUser.id);
         }
       }
-
       await loadUsersFromBackend();
       await loadCourses();
-
       AuthService.updateUserRole(currentUser.id, editingUser.id, targetRole, targetCourseIds);
       refreshUsers();
       setAuditLogs(AuthService.getAuditLogs());
@@ -376,7 +438,6 @@ export const AdminControlPage: React.FC = () => {
             ניהול משתמשים והרשאות, ניטור התראות ושרתי דוא״ל, הגדרת ספי סיכון כיתתיים ויומן ביקורת
           </p>
         </div>
-
         <div className="flex items-center gap-2.5 shrink-0">
           <Link
             to="/admin/create-course"
@@ -385,7 +446,6 @@ export const AdminControlPage: React.FC = () => {
             <Plus className="w-4 h-4" />
             <span>פתיחת קורס חדש</span>
           </Link>
-
           <button
             onClick={handleRefreshLogs}
             className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 flex items-center gap-1.5 shadow-sm"
@@ -409,7 +469,6 @@ export const AdminControlPage: React.FC = () => {
           <Activity className="w-4 h-4" />
           <span>בקרת אנליטיקה והתראות</span>
         </button>
-
         <button
           onClick={() => handleSelectTab('users')}
           className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
@@ -421,7 +480,6 @@ export const AdminControlPage: React.FC = () => {
           <Users className="w-4 h-4" />
           <span>ניהול משתמשים והרשאות</span>
         </button>
-
         <button
           onClick={() => handleSelectTab('audit')}
           className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
@@ -449,7 +507,6 @@ export const AdminControlPage: React.FC = () => {
                 {deliveryStats.todayInApp} באתר · {deliveryStats.todayEmail} בדוא״ל
               </div>
             </div>
-
             <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
               <div className="text-xs text-slate-500 font-semibold mb-1">שיעור הצלחת מיילים</div>
               <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
@@ -463,7 +520,6 @@ export const AdminControlPage: React.FC = () => {
                   : 'אין נתוני שליחת מיילים מהשרת'}
               </div>
             </div>
-
             <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
               <div className="text-xs text-slate-500 font-semibold mb-1">זמן תגובת אנליטיקה</div>
               <div className="text-lg font-bold text-slate-500 dark:text-slate-400">לא זמין</div>
@@ -471,7 +527,6 @@ export const AdminControlPage: React.FC = () => {
                 מדד זמן תגובה טרם חובר לשרת (יעד: &lt; 2000ms)
               </div>
             </div>
-
             <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
               <div className="text-xs text-slate-500 font-semibold mb-1">סטטוס שרת הדואר</div>
               <div className="text-lg font-bold text-slate-500 dark:text-slate-400 flex items-center gap-2">
@@ -500,7 +555,6 @@ export const AdminControlPage: React.FC = () => {
               <p className="text-xs text-slate-500">
                 עדכון ספים מקומי לתצוגה; ברירת המחדל בשרת האנליטיקה היא ציון 60 ו-2 מטלות חסרות.
               </p>
-
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   סף ציון מעבר מינימלי (נקודות)
@@ -515,7 +569,6 @@ export const AdminControlPage: React.FC = () => {
                 />
                 <div className="text-[11px] text-slate-400 mt-0.5">ברירת מחדל: 60</div>
               </div>
-
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   סף מטלות שלא הוגשו (שמועדן חלף)
@@ -532,7 +585,6 @@ export const AdminControlPage: React.FC = () => {
                   סטודנט עם כמות זו של מטלות חסרות יסומן אוטומטית בסיכון (ברירת מחדל: 2)
                 </div>
               </div>
-
               <div className="pt-2">
                 <button
                   type="submit"
@@ -554,7 +606,6 @@ export const AdminControlPage: React.FC = () => {
               <p className="text-xs text-slate-500">
                 שליחת הודעות דוא״ל להתראות מערכת מנוהלת בצד השרת דרך משתני סביבה מאובטחים בלבד.
               </p>
-
               <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                 <span>נתוני ניטור דואר יוצא בזמן אמת אינם זמינים כרגע מהשרת.</span>
@@ -567,7 +618,6 @@ export const AdminControlPage: React.FC = () => {
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
               יומן שליחת התראות אחרונות (Notification Log)
             </h3>
-
             {notificationsLog.length === 0 ? (
               <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
                 אין רשומות ביומן שליחת ההתראות להצגה כרגע.
@@ -616,7 +666,7 @@ export const AdminControlPage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 2: USER MANAGEMENT TABLE, ROLE EDITING & APPROVED USERS CSV */}
+      {/* TAB 2: USER MANAGEMENT TABLE, ROLE EDITING & APPROVED USERS */}
       {activeTab === 'users' && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -628,7 +678,6 @@ export const AdminControlPage: React.FC = () => {
                 שינוי תפקיד המשתמש, הקצאת קורסים להוראה/למידה והפעלת אימות דו-שלבי
               </p>
             </div>
-
             <div className="relative w-full sm:w-64">
               <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
               <input
@@ -758,59 +807,147 @@ export const AdminControlPage: React.FC = () => {
             </table>
           </div>
 
-          {/* Approved Users CSV Upload & Table */}
+          {/* Approved Users Single Entry, CSV Upload & Table */}
           <div className="pt-6 border-t border-slate-200 dark:border-slate-800 space-y-4">
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 רשימת משתמשים מאושרת והעלאת CSV (Approved Users)
               </h3>
               <p className="text-xs text-slate-500">
-                עמודות נדרשות: email, full_name, role (student / lecturer / admin), course_codes
-                (מופרדים ב-;)
+                ניתן להוסיף/לעדכן משתמש בודד בטופס או לייבא קובץ CSV עם העמודות: email, full_name,
+                role (student / lecturer / admin), course_codes (מופרדים ב-;)
               </p>
             </div>
 
-            <form onSubmit={handleImportCsvSubmit} className="space-y-3">
-              <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
-                <input
-                  type="file"
-                  accept=".csv,text/csv"
-                  onChange={handleCsvFileChange}
-                  className="text-xs text-slate-600 dark:text-slate-300"
-                />
-                <button
-                  type="submit"
-                  disabled={importingCsv}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold"
-                >
-                  {importingCsv ? 'מעלה CSV...' : 'ייבא רשימת CSV'}
-                </button>
+            {/* Single Approved User Form (Story 1.5) */}
+            <form
+              onSubmit={handleAddSingleApprovedUser}
+              noValidate
+              className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/40 space-y-3"
+            >
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+                <Plus className="w-4 h-4 text-indigo-600" />
+                <span>הוספה / עדכון של משתמש מאושר בודד</span>
               </div>
-
-              <textarea
-                rows={4}
-                value={csvText}
-                onChange={(e) => setCsvText(e.target.value)}
-                placeholder={
-                  'email,full_name,role,course_codes\nstudent@example.com,ישראל ישראלי,student,CS101;CS102'
-                }
-                className="w-full p-3 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-              />
-
-              {csvRowErrors.length > 0 && (
-                <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1">
-                  <div className="font-bold">שגיאות שנמצאו בקובץ ה-CSV:</div>
-                  <ul className="list-disc list-inside space-y-0.5">
-                    {csvRowErrors.map((item, idx) => (
-                      <li key={idx}>
-                        {item?.row ?? item?.line ? `שורה ${item.row ?? item.line}: ` : ''}
-                        {item?.message || item?.error || item?.detail || JSON.stringify(item)}
-                      </li>
-                    ))}
-                  </ul>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    כתובת דוא״ל *
+                  </label>
+                  <input
+                    type="email"
+                    dir="ltr"
+                    value={singleEmail}
+                    onChange={(e) => setSingleEmail(e.target.value)}
+                    placeholder="student@example.com"
+                    className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    שם מלא *
+                  </label>
+                  <input
+                    type="text"
+                    value={singleFullName}
+                    onChange={(e) => setSingleFullName(e.target.value)}
+                    placeholder="ישראל ישראלי"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    תפקיד *
+                  </label>
+                  <select
+                    value={singleRole}
+                    onChange={(e) => setSingleRole(e.target.value as ApprovedUserRole)}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  >
+                    <option value="student">סטודנט (student)</option>
+                    <option value="lecturer">מרצה (lecturer)</option>
+                    <option value="admin">אדמין (admin)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    קודי קורסים (אופציונלי, מופרדים ב-;)
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={singleCourseCodes}
+                    onChange={(e) => setSingleCourseCodes(e.target.value)}
+                    placeholder="CS101;CS102"
+                    className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  />
+                </div>
+              </div>
+              {singleUserError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
+                  {singleUserError}
                 </div>
               )}
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <span className="text-[11px] text-slate-500">
+                  אם כתובת הדוא״ל כבר קיימת ברשימה, הפרטים יעודכנו.
+                </span>
+                <button
+                  type="submit"
+                  disabled={addingSingleUser}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{addingSingleUser ? 'מוסיף...' : 'הוסף / עדכן משתמש מאושר'}</span>
+                </button>
+              </div>
             </form>
+
+            {/* CSV Bulk Upload */}
+            <div className="space-y-3">
+              <div className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                ייבוא מרוכז מקובץ CSV
+              </div>
+              <form onSubmit={handleImportCsvSubmit} className="space-y-3">
+                <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={handleCsvFileChange}
+                    className="text-xs text-slate-600 dark:text-slate-300"
+                  />
+                  <button
+                    type="submit"
+                    disabled={importingCsv}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold"
+                  >
+                    {importingCsv ? 'מעלה CSV...' : 'ייבא רשימת CSV'}
+                  </button>
+                </div>
+                <textarea
+                  rows={4}
+                  value={csvText}
+                  onChange={(e) => setCsvText(e.target.value)}
+                  placeholder={
+                    'email,full_name,role,course_codes\nstudent@example.com,ישראל ישראלי,student,CS101;CS102'
+                  }
+                  className="w-full p-3 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                />
+                {csvRowErrors.length > 0 && (
+                  <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1">
+                    <div className="font-bold">שגיאות שנמצאו בקובץ ה-CSV:</div>
+                    <ul className="list-disc list-inside space-y-0.5">
+                      {csvRowErrors.map((item, idx) => (
+                        <li key={idx}>
+                          {item?.row ?? item?.line ? `שורה ${item.row ?? item.line}: ` : ''}
+                          {item?.message || item?.error || item?.detail || JSON.stringify(item)}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </form>
+            </div>
 
             <div className="flex items-center justify-between gap-3 pt-2">
               <div className="text-xs font-bold text-slate-700 dark:text-slate-300">
@@ -875,7 +1012,6 @@ export const AdminControlPage: React.FC = () => {
                   פתיחת קורסים אקדמיים חדשים, הקצאת מרצים מובילים ובקרת סילבוס
                 </p>
               </div>
-
               <Link
                 to="/admin/create-course"
                 className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 self-start sm:self-auto"
@@ -884,14 +1020,12 @@ export const AdminControlPage: React.FC = () => {
                 <span>פתיחת קורס חדש</span>
               </Link>
             </div>
-
             {coursesError && (
               <div className="p-2.5 rounded-xl bg-rose-50 text-rose-700 text-xs">{coursesError}</div>
             )}
             {!coursesError && courses.length === 0 && (
               <div className="text-xs text-slate-500">אין קורסים במערכת עדיין.</div>
             )}
-
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {courses.map((course) => (
                 <div
@@ -945,7 +1079,6 @@ export const AdminControlPage: React.FC = () => {
           <p className="text-xs text-slate-500">
             תיעוד קפדני ובלתי הפיך של כל שינוי הרשאות, הקצאת קורסים ועדכון ספי מערכת
           </p>
-
           {auditLogs.length === 0 ? (
             <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
               אין רשומות ביומן הפעולות להצגה כרגע.
@@ -1002,7 +1135,6 @@ export const AdminControlPage: React.FC = () => {
                 />
               </div>
             ))}
-
             <div>
               <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
                 מרצה אחראי
@@ -1019,7 +1151,6 @@ export const AdminControlPage: React.FC = () => {
                 ))}
               </select>
             </div>
-
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -1067,7 +1198,6 @@ export const AdminControlPage: React.FC = () => {
                 <option value={ROLES.ADMIN}>{ROLE_LABELS[ROLES.ADMIN] || 'אדמין'}</option>
               </select>
             </div>
-
             <div>
               <div className="font-bold text-slate-700 dark:text-slate-300 mb-1.5">
                 שיוך לקורסים
@@ -1090,7 +1220,6 @@ export const AdminControlPage: React.FC = () => {
                 ))}
               </div>
             </div>
-
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
