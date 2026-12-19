@@ -16,7 +16,6 @@ export const APP_CONFIG = {
 export const ROLES = {
   STUDENT: 'student',
   LECTURER: 'lecturer',
-  TA: 'ta',
   ADMIN: 'admin',
 } as const;
 
@@ -25,14 +24,12 @@ export type UserRole = (typeof ROLES)[keyof typeof ROLES];
 export const ROLE_LABELS: Record<UserRole, string> = {
   [ROLES.STUDENT]: 'סטודנט',
   [ROLES.LECTURER]: 'מרצה',
-  [ROLES.TA]: 'מתרגל (TA)',
   [ROLES.ADMIN]: 'מנהל מערכת',
 };
 
 export const ROLE_LANDING_ROUTES: Record<UserRole, string> = {
   [ROLES.STUDENT]: '/courses',
   [ROLES.LECTURER]: '/courses',
-  [ROLES.TA]: '/courses',
   [ROLES.ADMIN]: '/admin/users',
 };
 
