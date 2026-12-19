@@ -1,8 +1,8 @@
 /**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- * 
- * Seed data for CampuScope demo environment in Hebrew.
+- @license
+- SPDX-License-Identifier: Apache-2.0
+- 
+- Seed data for CampuScope demo environment in Hebrew.
  */
 
 import { User, Course, Assignment, Submission, Notification, NotificationPreference, AuditLogEntry, SystemSettings } from '../types';
@@ -34,20 +34,6 @@ export const SEED_USERS: User[] = [
     twoFactorEnabled: false, // Lecturers start with twoFactorEnabled = false
     hasSetupTwoFactor: false,
     registeredAt: '2024-09-01T10:00:00Z',
-    assignedCourseIds: ['course-1', 'course-2', 'course-3'],
-    status: 'active',
-    password: 'password123',
-  },
-  {
-    id: 'user-ta-1',
-    name: 'איתי המתרגל',
-    email: 'itai.ta@campuscope.ac.il',
-    role: ROLES.TA,
-    department: 'מדעי המחשב',
-    avatarUrl: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=256&q=80',
-    isVerified: true,
-    twoFactorEnabled: false,
-    registeredAt: '2024-10-01T10:00:00Z',
     assignedCourseIds: ['course-1', 'course-2', 'course-3'],
     status: 'active',
     password: 'password123',
@@ -791,40 +777,6 @@ export const SEED_NOTIFICATIONS: Notification[] = [
     link: '/courses/course-2/assignments/assign-2-1',
     isRead: false,
     createdAt: '2025-10-18T23:59:59Z',
-    channel: 'in_app',
-  },
-  // Dedicated TA Notifications (Scenario: Itai TA)
-  {
-    id: 'notif-ta-1',
-    userId: 'user-ta-1',
-    type: 'assignment',
-    title: 'פורסמה מטלה חדשה לבדיקה: מטלה 3: רקורסיה ומגדלי האנוי',
-    content: 'ד"ר מיכל לוי פרסמה מטלה חדשה בקורס "מבוא למדעי המחשב ושפת Python". המטלה מוכנה לבדיקה.',
-    link: '/lecturer/grading',
-    isRead: false,
-    createdAt: '2025-10-20T12:10:00Z',
-    channel: 'in_app',
-  },
-  {
-    id: 'notif-ta-2',
-    userId: 'user-ta-1',
-    type: 'assignment',
-    title: 'התקבלה הגשה חדשה מדנה כהן במטלה: מטלה 2: פונקציות ומבני נתונים',
-    content: 'הסטודנטית דנה כהן הגישה פתרון למטלה בקורס Python. ממתין לבדיקה ולמתן ציון.',
-    link: '/lecturer/grading',
-    isRead: false,
-    createdAt: '2025-10-21T21:42:00Z',
-    channel: 'in_app',
-  },
-  {
-    id: 'notif-ta-3',
-    userId: 'user-ta-1',
-    type: 'reminder',
-    title: 'מועד ההגשה הסתיים עבור מטלה 1: תחביר בסיסי ותנאים',
-    content: 'מועד ההגשה הסתיים עבור מטלה 1. ממתינות לבדיקה 2 הגשות.',
-    link: '/lecturer/grading',
-    isRead: true,
-    createdAt: '2025-10-16T00:01:00Z',
     channel: 'in_app',
   },
 ];
