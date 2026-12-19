@@ -356,3 +356,21 @@ export async function deleteAssignmentOnApi(assignmentId: string): Promise<void>
   );
   if (!res.ok) await handleResponse(res);
 }
+
+export async function deleteUnit(unitId: string): Promise<void> {
+  const res = await authFetch(`${API_BASE}/api/units/${encodeURIComponent(unitId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) await handleResponse(res);
+}
+
+export interface UserCourseAssignments {
+  student_course_ids: string[];
+  lecturer_course_ids: string[];
+}
+
+/** לאדמין: הקורסים שהמשתמש רשום אליהם כסטודנט / משויך אליהם כמרצה */
+export async function fetchUserCourseAssignments(userId: string): Promise<UserCourseAssignments> {
+  const res = await authFetch(`${API_BASE}/api/users/${encodeURIComponent(userId)}/courses`);
+  return handleResponse<UserCourseAssignments>(res);
+}

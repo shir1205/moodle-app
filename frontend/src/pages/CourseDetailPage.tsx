@@ -86,6 +86,15 @@ export const CourseDetailPage: React.FC = () => {
   const [newUnitDescription, setNewUnitDescription] = useState('');
   const [newUnitWeek, setNewUnitWeek] = useState(1);
 
+  // מניעת לחיצות כפולות: חיווי טעינה בכפתורים
+  const [isSavingUnit, setIsSavingUnit] = useState(false);
+  const [isMutating, setIsMutating] = useState(false);
+  const [deletingUnit, setDeletingUnit] = useState<{
+    id: string;
+    title: string;
+    materialsCount: number;
+  } | null>(null);
+
   // Modal: Upload Material
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [selectedUnitId, setSelectedUnitId] = useState('');
@@ -142,8 +151,9 @@ export const CourseDetailPage: React.FC = () => {
 
   const handleAddUnitSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newUnitTitle.trim()) return;
+    if (!newUnitTitle.trim() || isSavingUnit) return;
 
+    setIsSavingUnit(true);
     try {
       await CourseService.createUnitOnServer(course.id, {
         title: newUnitTitle.trim(),
@@ -157,6 +167,24 @@ export const CourseDetailPage: React.FC = () => {
       showToast('יחידת הלימוד נוספה בהצלחה', 'success');
     } catch (err: any) {
       showToast(err?.message || 'הוספת יחידת הלימוד נכשלה', 'error');
+    } finally {
+      setIsSavingUnit(false);
+    }
+  };
+
+  const handleDeleteUnitConfirm = async () => {
+    if (!deletingUnit || isMutating) return;
+    setIsMutating(true);
+    try {
+      await CourseService.deleteUnitOnServer(deletingUnit.id);
+      await loadCourse();
+      await loadAssignments();
+      setDeletingUnit(null);
+      showToast('יחידת הלימוד נמחקה מהקורס', 'info');
+    } catch (err: any) {
+      showToast(err?.message || 'מחיקת יחידת הלימוד נכשלה', 'error');
+    } finally {
+      setIsMutating(false);
     }
   };
 
@@ -214,8 +242,9 @@ export const CourseDetailPage: React.FC = () => {
 
   const handleEditMaterialSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingMaterial || !editTitle.trim()) return;
+    if (!editingMaterial || !editTitle.trim() || isMutating) return;
 
+    setIsMutating(true);
     try {
       await CourseService.updateMaterialOnServer(course.id, editingMaterial.material.id, {
         title: editTitle.trim(),
@@ -226,12 +255,15 @@ export const CourseDetailPage: React.FC = () => {
       showToast('חומר הלימוד עודכן בהצלחה', 'success');
     } catch (err: any) {
       showToast(err?.message || 'עדכון חומר הלימוד נכשל', 'error');
+    } finally {
+      setIsMutating(false);
     }
   };
 
   const handleDeleteMaterialConfirm = async () => {
-    if (!deletingMaterial) return;
+    if (!deletingMaterial || isMutating) return;
 
+    setIsMutating(true);
     try {
       await CourseService.deleteMaterialOnServer(course.id, deletingMaterial.materialId);
       await loadCourse();
@@ -239,6 +271,8 @@ export const CourseDetailPage: React.FC = () => {
       showToast('חומר הלימוד נמחק מהקורס', 'info');
     } catch (err: any) {
       showToast(err?.message || 'מחיקת חומר הלימוד נכשלה', 'error');
+    } finally {
+      setIsMutating(false);
     }
   };
 
@@ -447,6 +481,24 @@ export const CourseDetailPage: React.FC = () => {
 
                     <div className="flex items-center gap-3 text-xs text-slate-400">
                       <span>{unit.materials.length} קבצים</span>
+                      {canManageCourse && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDeletingUnit({
+                              id: unit.id,
+                              title: unit.title,
+                              materialsCount: unit.materials.length,
+                            });
+                          }}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
+                          title="מחק יחידת לימוד"
+                          aria-label="מחק יחידת לימוד"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                       {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                     </div>
                   </div>
@@ -582,9 +634,20 @@ export const CourseDetailPage: React.FC = () => {
                           ציון מקסימלי: {assignment.maxGrade}
                         </span>
                         {/* Countdown or expired */}
-                        <CountdownTimer dueDate={assignment.dueDate} />
+                        {assignment.status === 'draft' ? (
+                          <span className="text-xs text-slate-400">
+                            מועד הגשה מתוכנן: {new Date(assignment.dueDate).toLocaleDateString('he-IL')}
+                          </span>
+                        ) : (
+                          <CountdownTimer dueDate={assignment.dueDate} />
+                        )}
                       </div>
 
+                      {assignment.status === 'draft' && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 mb-2 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-[11px] font-bold">
+                          טיוטה — לא מפורסמת לסטודנטים
+                        </span>
+                      )}
                       <h3 className="text-base font-bold text-slate-900 dark:text-white mb-1.5">
                         {assignment.title}
                       </h3>
@@ -618,7 +681,9 @@ export const CourseDetailPage: React.FC = () => {
                       {/* Staff submissions count */}
                       {isStaff && (
                         <div className="text-xs text-slate-500">
-                          {assignment.submissionCount ?? 0} הגשות התקבלו
+                          {assignment.status === 'draft'
+                            ? 'טרם פורסמה'
+                            : `${assignment.submissionCount ?? 0} הגשות התקבלו`}
                         </div>
                       )}
 
@@ -636,13 +701,19 @@ export const CourseDetailPage: React.FC = () => {
 
                         <Link
                           to={
-                            isStaff
+                            assignment.status === 'draft'
+                              ? `/courses/${course.id}/assignments/${assignment.id}/edit`
+                              : isStaff
                               ? `/lecturer/grading?courseId=${course.id}&assignmentId=${assignment.id}`
                               : `/courses/${course.id}/assignments/${assignment.id}`
                           }
                           className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors"
                         >
-                          {isStaff ? 'בדוק הגשות' : 'צפייה והגשה'}
+                          {assignment.status === 'draft'
+                            ? 'ערוך ופרסם'
+                            : isStaff
+                            ? 'בדוק הגשות'
+                            : 'צפייה והגשה'}
                         </Link>
                       </div>
                     </div>
@@ -666,7 +737,7 @@ export const CourseDetailPage: React.FC = () => {
       {/* Modal: Add Learning Unit */}
       <Modal
         isOpen={showAddUnitModal}
-        onClose={() => setShowAddUnitModal(false)}
+        onClose={() => !isSavingUnit && setShowAddUnitModal(false)}
         title="הוספת יחידת לימוד חדשה לקורס"
       >
         <form onSubmit={handleAddUnitSubmit} className="space-y-4">
@@ -715,16 +786,18 @@ export const CourseDetailPage: React.FC = () => {
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
+              disabled={isSavingUnit}
               onClick={() => setShowAddUnitModal(false)}
-              className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl"
+              className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl disabled:opacity-50"
             >
               ביטול
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl"
+              disabled={isSavingUnit}
+              className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              הוסף יחידה
+              {isSavingUnit ? 'מוסיף...' : 'הוסף יחידה'}
             </button>
           </div>
         </form>
@@ -883,9 +956,10 @@ export const CourseDetailPage: React.FC = () => {
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl"
+              disabled={isMutating}
+              className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              שמור שינויים
+              {isMutating ? 'שומר...' : 'שמור שינויים'}
             </button>
           </div>
         </form>
@@ -915,10 +989,47 @@ export const CourseDetailPage: React.FC = () => {
             </button>
             <button
               type="button"
+              disabled={isMutating}
               onClick={handleDeleteMaterialConfirm}
-              className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl"
+              className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              מחק קובץ
+              {isMutating ? 'מוחק...' : 'מחק קובץ'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Modal: Confirm Delete Unit */}
+      <Modal
+        isOpen={!!deletingUnit}
+        onClose={() => !isMutating && setDeletingUnit(null)}
+        title="אישור מחיקת יחידת לימוד"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            האם למחוק את היחידה{' '}
+            <strong className="text-slate-900 dark:text-white">"{deletingUnit?.title}"</strong>?
+            {deletingUnit && deletingUnit.materialsCount > 0
+              ? ` יימחקו גם ${deletingUnit.materialsCount} קבצי הלימוד שבה.`
+              : ''}{' '}
+            מטלות ששויכו ליחידה יישארו בקורס ללא שיוך ליחידה.
+          </p>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={isMutating}
+              onClick={() => setDeletingUnit(null)}
+              className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl disabled:opacity-50"
+            >
+              ביטול
+            </button>
+            <button
+              type="button"
+              disabled={isMutating}
+              onClick={handleDeleteUnitConfirm}
+              className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              {isMutating ? 'מוחק...' : 'מחק יחידה'}
             </button>
           </div>
         </div>

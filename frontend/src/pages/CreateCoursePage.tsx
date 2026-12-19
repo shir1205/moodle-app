@@ -233,7 +233,7 @@ export const CreateCoursePage: React.FC = () => {
               className="px-5 py-2 disabled:opacity-50 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5"
             >
               <Plus className="w-4 h-4" />
-              <span>צור קורס חדש</span>
+              <span>{saving ? 'יוצר קורס...' : 'צור קורס חדש'}</span>
             </button>
           </div>
         </form>

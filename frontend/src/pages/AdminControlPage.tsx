@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import React, { useState, useEffect } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { AuthService } from '../services/authService';
@@ -22,7 +22,11 @@ import {
   ApprovedUserRole,
 } from '../services/adminApi';
 import { User, AuditLogEntry, SystemSettings, Course } from '../types';
-import { enrollStudentInCourse } from '../services/coursesApi';
+import {
+  enrollStudentInCourse,
+  fetchUserCourseAssignments,
+  unenrollStudentFromCourse,
+} from '../services/coursesApi';
 import { Modal } from '../components/common/Modal';
 import { ROLES, ROLE_LABELS, UserRole } from '../config/constants';
 import {
@@ -41,36 +45,11 @@ import {
   Edit2,
 } from 'lucide-react';
 
-type AdminTab = 'control' | 'users' | 'audit';
-
-const resolveAdminTabFromPath = (pathname: string): AdminTab => {
-  if (pathname.endsWith('/users')) return 'users';
-  if (pathname.endsWith('/audit')) return 'audit';
-  return 'control';
-};
-
 export const AdminControlPage: React.FC = () => {
   const { currentUser, refreshUsers } = useAuth();
   const { showToast } = useToast();
-  const location = useLocation();
-  const navigate = useNavigate();
 
-  const [activeTab, setActiveTab] = useState<AdminTab>(() =>
-    resolveAdminTabFromPath(location.pathname)
-  );
-
-  useEffect(() => {
-    setActiveTab(resolveAdminTabFromPath(location.pathname));
-  }, [location.pathname]);
-
-  const handleSelectTab = (tab: AdminTab) => {
-    setActiveTab(tab);
-    const targetPath =
-      tab === 'users' ? '/admin/users' : tab === 'audit' ? '/admin/audit' : '/admin/control';
-    if (location.pathname !== targetPath) {
-      navigate(targetPath);
-    }
-  };
+  const [activeTab, setActiveTab] = useState<'control' | 'users' | 'audit'>('control');
 
   // System Settings state
   const [settings, setSettings] = useState<SystemSettings>(() =>
@@ -98,6 +77,12 @@ export const AdminControlPage: React.FC = () => {
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [targetRole, setTargetRole] = useState<UserRole>(ROLES.STUDENT);
   const [targetCourseIds, setTargetCourseIds] = useState<string[]>([]);
+  // שיוכי הקורסים הקיימים של המשתמש בפועל (מ-Supabase), כדי להציג אותם מסומנים ולא ליצור רישום כפול
+  const [currentAssignments, setCurrentAssignments] = useState<{
+    student: string[];
+    lecturer: string[];
+  }>({ student: [], lecturer: [] });
+  const [loadingAssignments, setLoadingAssignments] = useState(false);
   const [showRoleConfirmModal, setShowRoleConfirmModal] = useState(false);
 
   // Approved Users & CSV Import state
@@ -374,10 +359,29 @@ export const AdminControlPage: React.FC = () => {
     showToast('יומני המערכת רועננו', 'info');
   };
 
+  const assignedIdsForRole = (
+    role: UserRole,
+    source: { student: string[]; lecturer: string[] } = currentAssignments
+  ): string[] =>
+    role === ROLES.LECTURER ? source.lecturer : role === ROLES.STUDENT ? source.student : [];
+
   const handleOpenEditUser = (user: User) => {
     setEditingUser(user);
     setTargetRole(user.role);
-    setTargetCourseIds(user.assignedCourseIds || []);
+    setTargetCourseIds([]);
+    setCurrentAssignments({ student: [], lecturer: [] });
+    setLoadingAssignments(true);
+
+    fetchUserCourseAssignments(user.id)
+      .then((res) => {
+        const loaded = { student: res.student_course_ids, lecturer: res.lecturer_course_ids };
+        setCurrentAssignments(loaded);
+        setTargetCourseIds(assignedIdsForRole(user.role, loaded));
+      })
+      .catch((err: any) => {
+        showToast(err?.message || 'לא ניתן לטעון את שיוכי הקורסים הקיימים של המשתמש', 'error');
+      })
+      .finally(() => setLoadingAssignments(false));
   };
 
   const handleCourseAssignmentToggle = (courseId: string) => {
@@ -386,32 +390,56 @@ export const AdminControlPage: React.FC = () => {
     );
   };
 
+  const courseLabel = (id: string) => courses.find((c) => c.id === id)?.code || id;
+
+  // מה באמת ישתנה בשמירה (בהשוואה למצב הקיים ב-Supabase)
+  const initialIds = assignedIdsForRole(targetRole);
+  const addedCourseIds =
+    targetRole === ROLES.ADMIN ? [] : targetCourseIds.filter((id) => !initialIds.includes(id));
+  const removedCourseIds =
+    targetRole === ROLES.STUDENT ? initialIds.filter((id) => !targetCourseIds.includes(id)) : [];
+  const roleChanged = Boolean(editingUser && targetRole !== editingUser.role);
+  const hasChanges = roleChanged || addedCourseIds.length > 0 || removedCourseIds.length > 0;
+
   const handleConfirmRoleChange = async () => {
-    if (!editingUser || !currentUser) return;
+    if (!editingUser || !currentUser || savingRole) return;
+
     setSavingRole(true);
     try {
-      await updateUserRoleInApi(editingUser.id, targetRole);
-      // שיוך לקורסים בפועל (Supabase): מרצה -> מרצה אחראי של הקורס, סטודנט -> רישום לקורס
-      for (const courseId of targetCourseIds) {
+      if (roleChanged) {
+        await updateUserRoleInApi(editingUser.id, targetRole);
+      }
+
+      // רק ההפרשים: מוסיפים שיוך שלא היה, ומסירים שיוך שהוסר. לעולם לא רישום כפול לאותו קורס.
+      for (const courseId of addedCourseIds) {
         if (targetRole === ROLES.LECTURER) {
           await CourseService.updateCourseOnServer(courseId, { lecturerId: editingUser.id });
         } else if (targetRole === ROLES.STUDENT) {
           await enrollStudentInCourse(courseId, editingUser.id);
         }
       }
+      for (const courseId of removedCourseIds) {
+        await unenrollStudentFromCourse(courseId, editingUser.id);
+      }
+
       await loadUsersFromBackend();
       await loadCourses();
-      AuthService.updateUserRole(currentUser.id, editingUser.id, targetRole, targetCourseIds);
-      refreshUsers();
-      setAuditLogs(AuthService.getAuditLogs());
+
+      if (roleChanged) {
+        AuthService.updateUserRole(currentUser.id, editingUser.id, targetRole, targetCourseIds);
+        refreshUsers();
+        setAuditLogs(AuthService.getAuditLogs());
+      }
       setShowRoleConfirmModal(false);
       setEditingUser(null);
       showToast(
-        `תפקידו של ${editingUser.name} עודכן בהצלחה ל-${ROLE_LABELS[targetRole]}!`,
+        roleChanged
+          ? `תפקידו של ${editingUser.name} עודכן בהצלחה ל-${ROLE_LABELS[targetRole]}!`
+          : `שיוך הקורסים של ${editingUser.name} עודכן בהצלחה`,
         'success'
       );
     } catch (err: any) {
-      showToast(err?.message || 'שגיאה בעדכון תפקיד המשתמש', 'error');
+      showToast(err?.message || 'שגיאה בעדכון המשתמש', 'error');
     } finally {
       setSavingRole(false);
     }
@@ -457,21 +485,21 @@ export const AdminControlPage: React.FC = () => {
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b border-slate-200 dark:border-slate-800 gap-4 overflow-x-auto">
+      <div className="flex border-b border-slate-200 dark:border-slate-800 gap-4">
         <button
-          onClick={() => handleSelectTab('control')}
-          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+          onClick={() => setActiveTab('control')}
+          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 ${
             activeTab === 'control'
               ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
           <Activity className="w-4 h-4" />
-          <span>בקרת אנליטיקה והתראות</span>
+          <span>בקרת אנליטיקה והתראות (S4-T6)</span>
         </button>
         <button
-          onClick={() => handleSelectTab('users')}
-          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+          onClick={() => setActiveTab('users')}
+          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 ${
             activeTab === 'users'
               ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
               : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -481,15 +509,15 @@ export const AdminControlPage: React.FC = () => {
           <span>ניהול משתמשים והרשאות</span>
         </button>
         <button
-          onClick={() => handleSelectTab('audit')}
-          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+          onClick={() => setActiveTab('audit')}
+          className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-1.5 ${
             activeTab === 'audit'
               ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
           <History className="w-4 h-4" />
-          <span>יומן פעולות</span>
+          <span>יומן ביקורת (Audit Log)</span>
         </button>
       </div>
 
@@ -595,21 +623,30 @@ export const AdminControlPage: React.FC = () => {
               </div>
             </form>
 
-            {/* Mail Delivery Configuration Status */}
+            {/* SMTP Diagnostics */}
             <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
               <div className="flex items-center gap-2">
                 <Server className="w-5 h-5 text-teal-600" />
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  מצב שירות דואר יוצא (Resend / SMTP)
+                  בדיקת תקינות שרת דואר יוצא (SMTP Test)
                 </h3>
               </div>
               <p className="text-xs text-slate-500">
-                שליחת הודעות דוא״ל להתראות מערכת מנוהלת בצד השרת דרך משתני סביבה מאובטחים בלבד.
+                בדיקת תקשורת עם שרת ה-SMTP לשליחת הודעות אימות, ציונים והתראות עידוד לסטודנטים.
               </p>
               <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>נתוני ניטור דואר יוצא בזמן אמת אינם זמינים כרגע מהשרת.</span>
+                <span>נתוני SMTP ובדיקת חיבור בזמן אמת אינם זמינים כרגע מהשרת.</span>
               </div>
+
+              <button
+                type="button"
+                disabled
+                className="w-full py-2.5 bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-bold rounded-xl flex items-center justify-center gap-2 cursor-not-allowed"
+              >
+                <Mail className="w-4 h-4" />
+                <span>בדיקת חיבור SMTP אינה זמינה בשרת כרגע</span>
+              </button>
             </div>
           </div>
 
@@ -1178,6 +1215,7 @@ export const AdminControlPage: React.FC = () => {
         <Modal
           isOpen={Boolean(editingUser)}
           onClose={() => {
+            if (savingRole) return;
             setEditingUser(null);
             setShowRoleConfirmModal(false);
           }}
@@ -1190,7 +1228,11 @@ export const AdminControlPage: React.FC = () => {
               </label>
               <select
                 value={targetRole}
-                onChange={(e) => setTargetRole(e.target.value as UserRole)}
+                onChange={(e) => {
+                  const nextRole = e.target.value as UserRole;
+                  setTargetRole(nextRole);
+                  setTargetCourseIds(assignedIdsForRole(nextRole));
+                }}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
               >
                 <option value={ROLES.STUDENT}>{ROLE_LABELS[ROLES.STUDENT] || 'סטודנט'}</option>
@@ -1198,28 +1240,55 @@ export const AdminControlPage: React.FC = () => {
                 <option value={ROLES.ADMIN}>{ROLE_LABELS[ROLES.ADMIN] || 'אדמין'}</option>
               </select>
             </div>
-            <div>
-              <div className="font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                שיוך לקורסים
-                <span className="block font-normal text-[11px] text-slate-400">
-                  מרצה: יהפוך למרצה האחראי של הקורס · סטודנט: יירשם לקורס
-                </span>
+
+            {targetRole === ROLES.ADMIN ? (
+              <p className="text-slate-500">למנהל מערכת אין שיוך לקורסים.</p>
+            ) : (
+              <div>
+                <div className="font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                  שיוך לקורסים
+                  <span className="block font-normal text-[11px] text-slate-400">
+                    {targetRole === ROLES.LECTURER
+                      ? 'סימון קורס יהפוך את המשתמש למרצה האחראי שלו. כדי להסיר מרצה מקורס, יש לבחור לו מרצה אחר בעריכת הקורס.'
+                      : 'קורסים מסומנים = המשתמש כבר רשום אליהם. אפשר לסמן קורס להוספה או לבטל סימון להסרה.'}
+                  </span>
+                </div>
+                <div className="max-h-48 overflow-y-auto space-y-1.5 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5">
+                  {loadingAssignments && <div className="text-slate-400">טוען שיוכים קיימים...</div>}
+                  {courses.map((c) => {
+                    const isAssigned = initialIds.includes(c.id);
+                    const lockedLecturer = targetRole === ROLES.LECTURER && isAssigned;
+                    return (
+                      <label
+                        key={c.id}
+                        className={`flex items-center gap-2 ${
+                          lockedLecturer || loadingAssignments ? 'opacity-70' : 'cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={loadingAssignments || lockedLecturer}
+                          checked={targetCourseIds.includes(c.id)}
+                          onChange={() => handleCourseAssignmentToggle(c.id)}
+                        />
+                        <span>
+                          {c.code} — {c.title}
+                        </span>
+                        {isAssigned && (
+                          <span className="text-[10px] font-bold text-emerald-600">
+                            {targetRole === ROLES.LECTURER ? '· מרצה אחראי כיום' : '· רשום כיום'}
+                          </span>
+                        )}
+                        {targetRole === ROLES.LECTURER && !isAssigned && c.lecturerName && (
+                          <span className="text-[10px] text-slate-400">· מרצה נוכחי: {c.lecturerName}</span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="max-h-40 overflow-y-auto space-y-1.5 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5">
-                {courses.map((c) => (
-                  <label key={c.id} className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={targetCourseIds.includes(c.id)}
-                      onChange={() => handleCourseAssignmentToggle(c.id)}
-                    />
-                    <span>
-                      {c.code} — {c.title}
-                    </span>
-                  </label>
-                ))}
-              </div>
-            </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -1230,33 +1299,58 @@ export const AdminControlPage: React.FC = () => {
               </button>
               <button
                 type="button"
+                disabled={loadingAssignments || !hasChanges}
                 onClick={() => setShowRoleConfirmModal(true)}
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold"
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold"
               >
-                המשך לאישור
+                {hasChanges ? 'המשך לאישור' : 'אין שינויים לשמירה'}
               </button>
             </div>
           </div>
         </Modal>
       )}
 
-      {/* Confirm Role Change Modal */}
+      {/* Confirm Role / Course Assignment Modal */}
       {showRoleConfirmModal && editingUser && (
         <Modal
           isOpen={showRoleConfirmModal}
-          onClose={() => setShowRoleConfirmModal(false)}
-          title="אישור שינוי תפקיד"
+          onClose={() => !savingRole && setShowRoleConfirmModal(false)}
+          title={roleChanged ? 'אישור שינוי תפקיד' : 'אישור עדכון שיוך לקורסים'}
         >
           <div className="space-y-4 text-xs">
-            <p className="text-slate-600 dark:text-slate-300">
-              לשנות את התפקיד של <strong>{editingUser.name}</strong> ל-
-              <strong>{ROLE_LABELS[targetRole] || targetRole}</strong>?
-            </p>
+            {roleChanged ? (
+              <p className="text-slate-600 dark:text-slate-300">
+                לשנות את התפקיד של <strong>{editingUser.name}</strong> מ-
+                <strong>{ROLE_LABELS[editingUser.role] || editingUser.role}</strong> ל-
+                <strong>{ROLE_LABELS[targetRole] || targetRole}</strong>?
+              </p>
+            ) : (
+              <p className="text-slate-600 dark:text-slate-300">
+                לעדכן את שיוך הקורסים של <strong>{editingUser.name}</strong>? התפקיד יישאר{' '}
+                <strong>{ROLE_LABELS[targetRole] || targetRole}</strong>.
+              </p>
+            )}
+            {(addedCourseIds.length > 0 || removedCourseIds.length > 0) && (
+              <ul className="space-y-1 text-slate-600 dark:text-slate-300">
+                {addedCourseIds.length > 0 && (
+                  <li>
+                    {targetRole === ROLES.LECTURER ? 'יהפוך למרצה אחראי של' : 'יתווסף לקורסים'}:{' '}
+                    <strong>{addedCourseIds.map(courseLabel).join(', ')}</strong>
+                  </li>
+                )}
+                {removedCourseIds.length > 0 && (
+                  <li>
+                    יוסר מהקורסים: <strong>{removedCourseIds.map(courseLabel).join(', ')}</strong>
+                  </li>
+                )}
+              </ul>
+            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={savingRole}
                 onClick={() => setShowRoleConfirmModal(false)}
-                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold"
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold disabled:opacity-50"
               >
                 חזרה
               </button>
