@@ -16,6 +16,7 @@ import {
   createRealCourse,
   createUnit,
   deleteCourseMaterial,
+  deleteUnit,
   fetchCourseStudents,
   fetchMaterials,
   fetchMyCourses,
@@ -148,6 +149,10 @@ export class CourseService {
       description: params.description || '',
       order_index: params.orderIndex,
     });
+  }
+
+  static deleteUnitOnServer(unitId: string): Promise<void> {
+    return deleteUnit(unitId);
   }
 
   static async uploadMaterialToServer(

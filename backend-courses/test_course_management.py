@@ -110,3 +110,53 @@ def test_cannot_unpublish_assignment(client, monkeypatch):
     })
     r = client.patch("/api/assignments/a1", headers=headers("lecturer", "lec-1"), json={"status": "draft"})
     assert r.status_code == 400
+
+
+def test_duplicate_unit_is_rejected(client, monkeypatch):
+    use_db(monkeypatch, {"courses": [COURSE]})
+    main.supabase.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value.data = [
+        {"id": "unit-1", "title": "שבוע 1 - בדיקה"}
+    ]
+    r = client.post("/api/units", headers=headers("lecturer", "lec-1"),
+                    json={"course_id": "course-1", "title": " שבוע 1 - בדיקה ", "order_index": 1})
+    assert r.status_code == 409
+
+
+def test_course_lecturer_can_delete_unit(client, monkeypatch):
+    db = use_db(monkeypatch, {"courses": [COURSE], "learning_units": [{"id": "unit-1", "course_id": "course-1"}]})
+    r = client.delete("/api/units/unit-1", headers=headers("lecturer", "lec-1"))
+    assert r.status_code == 204
+    assert ("course_materials", "delete", ()) in db.calls
+    assert ("learning_units", "delete", ()) in db.calls
+
+
+def test_student_cannot_delete_unit(client, monkeypatch):
+    use_db(monkeypatch, {"courses": [COURSE], "learning_units": [{"id": "unit-1", "course_id": "course-1"}]})
+    assert client.delete("/api/units/unit-1", headers=headers("student", "stu-1")).status_code == 403
+
+
+def test_unit_delete_not_found(client, monkeypatch):
+    use_db(monkeypatch, {"courses": [COURSE], "learning_units": []})
+    assert client.delete("/api/units/nope", headers=headers("lecturer", "lec-1")).status_code == 404
+
+
+def test_user_course_assignments_admin_only(client, monkeypatch):
+    use_db(monkeypatch, {
+        "enrollments": [{"course_id": "course-1", "role": "student"}],
+        "courses": [{"id": "course-9"}],
+        "course_lecturers": [],
+    })
+    ok = client.get("/api/users/stu-1/courses", headers=headers("admin", "admin-1"))
+    assert ok.status_code == 200
+    assert ok.json() == {"student_course_ids": ["course-1"], "lecturer_course_ids": ["course-9"]}
+    assert client.get("/api/users/stu-1/courses", headers=headers("lecturer", "lec-1")).status_code == 403
+
+
+def test_enrolling_twice_does_not_fail_or_duplicate(client, monkeypatch):
+    db = use_db(monkeypatch, {"courses": [COURSE], "users": [{"id": "stu-1", "role": "student"}]})
+    for _ in range(2):
+        r = client.post("/api/courses/course-1/enrollments", headers=headers("admin", "admin-1"),
+                        json={"user_id": "stu-1"})
+        assert r.status_code == 201
+    # רישום נעשה תמיד ב-upsert על (course_id, user_id) ולכן אין כפילות
+    assert [c for c in db.calls if c[0] == "enrollments" and c[1] == "upsert"]

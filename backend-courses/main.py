@@ -577,6 +577,32 @@ def remove_course_student(
         ) from exc
 
 
+@app.get("/api/users/{user_id}/courses")
+def get_user_course_assignments(user_id: str, user: dict = Depends(get_authenticated_user)):
+    """לאדמין: באילו קורסים המשתמש רשום כסטודנט ובאילו הוא מרצה (לחלון השיוך)."""
+    if _user_role(user) != "admin":
+        raise HTTPException(status_code=403, detail="רק מנהל מערכת יכול לצפות בשיוכי משתמש.")
+    db = _get_courses_db()
+    try:
+        enrollments = db.table("enrollments").select("course_id, role").eq("user_id", user_id).execute().data or []
+        student_ids = sorted(
+            {r["course_id"] for r in enrollments if str(r.get("role") or "").lower() == "student"}
+        )
+        lecturer_ids = {
+            c["id"] for c in (db.table("courses").select("id").eq("lecturer_id", user_id).execute().data or [])
+        }
+        try:
+            extra = db.table("course_lecturers").select("course_id").eq("lecturer_id", user_id).execute().data or []
+            lecturer_ids.update(r["course_id"] for r in extra)
+        except Exception:
+            pass
+        return {"student_course_ids": student_ids, "lecturer_course_ids": sorted(lecturer_ids)}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="טעינת שיוכי המשתמש נכשלה.") from exc
+
+
 # ==========================================
 # Story 19: Learning Units API (Tasks 107)
 # ==========================================
@@ -607,10 +633,56 @@ def create_learning_unit(
     ensure_db()
     ensure_course_management_access(unit.course_id, user)
 
+    # מניעת כפילות: אותה יחידה (אותו שבוע ואותה כותרת) לא נוצרת פעמיים בגלל לחיצות חוזרות
+    try:
+        same_week = (
+            supabase.table("learning_units")
+            .select("id, title")
+            .eq("course_id", unit.course_id)
+            .eq("order_index", unit.order_index)
+            .execute()
+            .data
+        )
+        if isinstance(same_week, list) and any(
+            str(u.get("title", "")).strip().lower() == unit.title.strip().lower()
+            for u in same_week
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="יחידת לימוד בשם הזה ובאותו שבוע כבר קיימת בקורס.",
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:  # הבדיקה היא הגנה בלבד - לא חוסמת יצירה אם נכשלה
+        logger.warning("Duplicate unit check skipped: %s", exc)
+
     payload = unit.model_dump()
     payload["id"] = f"unit-{uuid.uuid4().hex[:8]}"
     res = supabase.table("learning_units").insert(payload).execute()
     return res.data[0]
+
+
+@app.delete("/api/units/{unit_id}", status_code=204)
+def delete_learning_unit(
+    unit_id: str,
+    user: dict = Depends(require_roles("lecturer", "admin")),
+):
+    """מחיקת יחידת לימוד (כולל החומרים שבה). מטלות שהיו משויכות אליה נשארות, בלי שיוך ליחידה."""
+    ensure_db()
+    db = _get_courses_db()
+    found = db.table("learning_units").select("id, course_id").eq("id", unit_id).limit(1).execute()
+    if not found.data:
+        raise HTTPException(status_code=404, detail="יחידת הלימוד לא נמצאה.")
+    ensure_course_management_access(found.data[0]["course_id"], user)
+
+    try:
+        db.table("course_materials").delete().eq("unit_id", unit_id).execute()
+        db.table("assignments").update({"unit_id": None}).eq("unit_id", unit_id).execute()
+        db.table("learning_units").delete().eq("id", unit_id).execute()
+        return None
+    except Exception as exc:
+        logger.error("delete_learning_unit failed: %s", exc)
+        raise HTTPException(status_code=503, detail="מחיקת יחידת הלימוד נכשלה.") from exc
 
 
 @app.get("/api/courses/{course_id}/units")

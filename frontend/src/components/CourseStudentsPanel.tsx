@@ -42,6 +42,11 @@ export const CourseStudentsPanel: React.FC<Props> = ({ courseId, canManage, onCh
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.trim() || busy) return;
+    if (students.some((s) => s.email.toLowerCase() === email.trim().toLowerCase())) {
+      showToast('הסטודנט כבר רשום לקורס הזה', 'info');
+      setEmail('');
+      return;
+    }
     setBusy(true);
     try {
       await enrollStudentInCourse(courseId, undefined, email.trim());
@@ -89,7 +94,7 @@ export const CourseStudentsPanel: React.FC<Props> = ({ courseId, canManage, onCh
             className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
           >
             <UserPlus className="w-4 h-4" />
-            <span>הוסף סטודנט</span>
+            <span>{busy ? 'מוסיף...' : 'הוסף סטודנט'}</span>
           </button>
         </form>
       )}
