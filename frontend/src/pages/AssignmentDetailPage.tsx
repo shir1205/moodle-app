@@ -98,6 +98,7 @@ export const AssignmentDetailPage: React.FC = () => {
   const [inputGrade, setInputGrade] = useState<number>(90);
   const [inputFeedback, setInputFeedback] = useState<string>('');
   const [gradingError, setGradingError] = useState<string>('');
+  const [isGrading, setIsGrading] = useState(false);
 
   if (isLoading) {
     return <div className="py-12 text-center text-sm text-slate-500">טוען מטלה...</div>;
@@ -200,6 +201,8 @@ export const AssignmentDetailPage: React.FC = () => {
       return;
     }
 
+    if (isGrading) return;
+    setIsGrading(true);
     try {
       await AssignmentService.saveAndPublishGrade(
         gradingSubmission.id,
@@ -209,6 +212,8 @@ export const AssignmentDetailPage: React.FC = () => {
     } catch (err: any) {
       setGradingError(err?.message || 'שגיאה בשמירת הציון');
       return;
+    } finally {
+      setIsGrading(false);
     }
 
     await loadAll();
@@ -632,9 +637,10 @@ export const AssignmentDetailPage: React.FC = () => {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs font-bold text-white bg-teal-600 hover:bg-teal-700 rounded-xl shadow-sm"
+              disabled={isGrading}
+              className="px-5 py-2 text-xs font-bold text-white bg-teal-600 hover:bg-teal-700 rounded-xl shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              פרסם ציון ושלח התראה
+              {isGrading ? 'מפרסם...' : 'פרסם ציון ושלח התראה'}
             </button>
           </div>
         </form>

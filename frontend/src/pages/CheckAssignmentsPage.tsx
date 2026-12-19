@@ -156,6 +156,7 @@ export const CheckAssignmentsPage: React.FC = () => {
   const [enrolledStudentCount, setEnrolledStudentCount] = useState(0);
   const [loadError, setLoadError] = useState('');
   const [showPendingOnly, setShowPendingOnly] = useState(false);
+  const [isGrading, setIsGrading] = useState(false);
 
   const activeAssignment = assignments.find((a) => a.id === selectedAssignmentId);
 
@@ -273,6 +274,8 @@ export const CheckAssignmentsPage: React.FC = () => {
       return;
     }
 
+    if (isGrading) return;
+    setIsGrading(true);
     try {
       // שמירת הציון ופרסומו לסטודנט (ההתראה נוצרת בצד השרת/Supabase)
       await AssignmentService.saveAndPublishGrade(
@@ -283,6 +286,8 @@ export const CheckAssignmentsPage: React.FC = () => {
     } catch (err: any) {
       setGradeError(err?.message || 'שגיאה בשמירת הציון');
       return;
+    } finally {
+      setIsGrading(false);
     }
 
     await loadSubmissions();
@@ -786,10 +791,11 @@ export const CheckAssignmentsPage: React.FC = () => {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs font-bold text-white bg-teal-600 hover:bg-teal-700 rounded-xl shadow-sm flex items-center gap-1.5"
+              disabled={isGrading}
+              className="px-5 py-2 text-xs font-bold text-white bg-teal-600 hover:bg-teal-700 rounded-xl shadow-sm flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>פרסם ציון ומשוב</span>
+              <span>{isGrading ? 'מפרסם...' : 'פרסם ציון ומשוב'}</span>
             </button>
           </div>
         </form>

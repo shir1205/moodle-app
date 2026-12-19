@@ -148,6 +148,8 @@ export const CreateAssignmentPage: React.FC = () => {
     !isDueInPast &&
     allowedFormats.length > 0;
 
+  const isEditingDraft = isEditing && existingAssignment?.status === 'draft';
+
   const handleSubmit = async (status: 'published' | 'draft') => {
     setFormError('');
 
@@ -178,8 +180,16 @@ export const CreateAssignmentPage: React.FC = () => {
           // מטלה בטיוטה שנשמרת עם "פרסם" מתפרסמת (ומפעילה התראה לסטודנטים)
           publish: status === 'published' && existingAssignment?.status === 'draft',
         });
-        showToast('המטלה עודכנה בהצלחה!', 'success');
-        navigate(`/courses/${selectedCourseId}/assignments/${assignmentId}`);
+        if (isEditingDraft && status === 'draft') {
+          showToast('השינויים נשמרו. המטלה נשארה טיוטה ולא מפורסמת לסטודנטים', 'success');
+          navigate(`/courses/${selectedCourseId}`);
+        } else if (isEditingDraft) {
+          showToast('המטלה עודכנה ופורסמה לסטודנטים!', 'success');
+          navigate(`/courses/${selectedCourseId}/assignments/${assignmentId}`);
+        } else {
+          showToast('המטלה עודכנה בהצלחה!', 'success');
+          navigate(`/courses/${selectedCourseId}/assignments/${assignmentId}`);
+        }
         return;
       }
 
@@ -447,14 +457,17 @@ export const CreateAssignmentPage: React.FC = () => {
           </button>
 
           <div className="flex items-center gap-2 w-full sm:w-auto">
-            {!isEditing && (
+            {(!isEditing || isEditingDraft) && (
               <button
                 type="button"
+                disabled={isSaving}
                 onClick={() => handleSubmit('draft')}
-                className="flex-1 sm:flex-none px-4 py-2 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-50 text-slate-700 dark:text-slate-300 transition-colors flex items-center justify-center gap-1.5"
+                className="flex-1 sm:flex-none px-4 py-2 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-50 text-slate-700 dark:text-slate-300 transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>שמור כטיוטה</span>
+                <span>
+                  {isSaving ? 'שומר...' : isEditingDraft ? 'שמור שינויים לטיוטה' : 'שמור כטיוטה'}
+                </span>
               </button>
             )}
 
@@ -465,7 +478,15 @@ export const CreateAssignmentPage: React.FC = () => {
               className="flex-1 sm:flex-none px-5 py-2.5 text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white transition-colors shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Check className="w-4 h-4" />
-              <span>{isEditing ? 'שמור שינויים במטלה' : 'פרסם מטלה לסטודנטים'}</span>
+              <span>
+                {isSaving
+                  ? 'שומר...'
+                  : isEditingDraft
+                  ? 'שמור שינויים ופרסם'
+                  : isEditing
+                  ? 'שמור שינויים'
+                  : 'פרסם מטלה לסטודנטים'}
+              </span>
             </button>
           </div>
         </div>
