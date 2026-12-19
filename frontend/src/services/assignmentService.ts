@@ -1,18 +1,18 @@
 /**
- * @license
- * SPDX-License-Identifier: Apache-2.0
+- @license
+- SPDX-License-Identifier: Apache-2.0
  *
- * AssignmentService for CampuScope
- * Handles assignment creation, publishing, submissions, live deadline checks,
- * lecturer grading, and notification triggering.
+- AssignmentService for CampuScope
+- Handles assignment creation, publishing, submissions, live deadline checks,
+- lecturer grading, and notification triggering.
  */
 
-import { Assignment, Submission, User } from '../types';
+import { Assignment, Submission } from '../types';
 import { StorageService } from './storage';
-import { SEED_ASSIGNMENTS, SEED_SUBMISSIONS, SEED_USERS } from '../data/seedData';
+import { SEED_ASSIGNMENTS, SEED_SUBMISSIONS } from '../data/seedData';
 import { NotificationService } from './notificationService';
 import { CourseService } from './courseService';
-import { ACADEMIC_THRESHOLDS, ROLES } from '../config/constants';
+import { ACADEMIC_THRESHOLDS } from '../config/constants';
 import { authFetch } from './apiClient';
 import {
   deleteAssignmentOnApi,
@@ -296,25 +296,6 @@ export class AssignmentService {
             link: `/courses/${course.id}/assignments/${newAssignment.id}`,
           });
         });
-
-        const allUsers = StorageService.get<User[]>(StorageService.keys.USERS, SEED_USERS);
-        const courseTAs = allUsers.filter(
-          (u) =>
-            u.role === ROLES.TA &&
-            (u.assignedCourseIds?.includes(params.courseId) ||
-              u.assignedCourseIds?.length === 0)
-        );
-        courseTAs.forEach((ta) => {
-          NotificationService.createNotification({
-            userId: ta.id,
-            type: 'assignment',
-            title: `פורסמה מטלה חדשה לבדיקה: ${newAssignment.title}`,
-            content: `פורסמה מטלה חדשה לבדיקה בקורס "${course.title}". מועד ההגשה: ${new Date(
-              newAssignment.dueDate
-            ).toLocaleString('he-IL')}.`,
-            link: `/lecturer/grading`,
-          });
-        });
       }
     }
 
@@ -424,23 +405,6 @@ export class AssignmentService {
         content: `הסטודנט/ית ${params.studentName} הגיש/ה את מטלה "${assignment.title}" בקורס "${course.title}".`,
         link: `/lecturer/grading`,
       });
-
-      const allUsers = StorageService.get<User[]>(StorageService.keys.USERS, SEED_USERS);
-      const courseTAs = allUsers.filter(
-        (u) =>
-          u.role === ROLES.TA &&
-          (u.assignedCourseIds?.includes(params.courseId) ||
-            u.assignedCourseIds?.length === 0)
-      );
-      courseTAs.forEach((ta) => {
-        NotificationService.createNotification({
-          userId: ta.id,
-          type: 'assignment',
-          title: `התקבלה הגשה חדשה מ-${params.studentName} במטלה: ${assignment.title}`,
-          content: `הסטודנט/ית ${params.studentName} הגיש/ה פתרון למטלה "${assignment.title}" בקורס "${course.title}". ממתין לבדיקה.`,
-          link: `/lecturer/grading`,
-        });
-      });
     }
 
     return { success: true, submission: submissionData };
@@ -548,8 +512,8 @@ export class AssignmentService {
   }
 
   /**
-   * יצירת מטלה בשרת (backend-courses). בפרסום (published) השרת גם שולח
-   * התראה ומייל לכל סטודנטי הקורס (Story 7.8).
+- יצירת מטלה בשרת (backend-courses). בפרסום (published) השרת גם שולח
+- התראה ומייל לכל סטודנטי הקורס (Story 7.8).
    */
   static async createAssignmentOnServer(
     params: {

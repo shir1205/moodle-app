@@ -1,9 +1,9 @@
 /**
- * @license
- * SPDX-License-Identifier: Apache-2.0
+- @license
+- SPDX-License-Identifier: Apache-2.0
  *
- * CourseService for CampuScope
- * Keeps synchronous local methods for legacy screens while exposing async API methods.
+- CourseService for CampuScope
+- Keeps synchronous local methods for legacy screens while exposing async API methods.
  */
 
 import { Course, LearningUnit, Material } from '../types';
@@ -236,18 +236,12 @@ export class CourseService {
   static getCoursesForUser(
     userId: string,
     role: string,
-    assignedCourseIds: string[] = []
+    _assignedCourseIds: string[] = []
   ): Course[] {
     const all = this.getCourses();
     if (role === ROLES.ADMIN) return all;
     if (role === ROLES.LECTURER) {
       return all.filter((c) => c.lecturerId === userId);
-    }
-    if (role === ROLES.TA) {
-      if (assignedCourseIds.length > 0) {
-        return all.filter((c) => assignedCourseIds.includes(c.id));
-      }
-      return all;
     }
     return all.filter((c) => c.enrolledStudentIds.includes(userId));
   }

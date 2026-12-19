@@ -146,7 +146,7 @@ export default function App() {
                   }
                 />
 
-                {/* Lecturer & TA Dedicated Routes */}
+                {/* Lecturer Dedicated Routes */}
                 <Route
                   path="courses/:courseId/assignments/new"
                   element={
@@ -166,7 +166,7 @@ export default function App() {
                 <Route
                   path="lecturer/grading"
                   element={
-                    <ProtectedRoute allowedRoles={[ROLES.LECTURER, ROLES.TA, ROLES.ADMIN]}>
+                    <ProtectedRoute allowedRoles={[ROLES.LECTURER, ROLES.ADMIN]}>
                       <CheckAssignmentsPage />
                     </ProtectedRoute>
                   }

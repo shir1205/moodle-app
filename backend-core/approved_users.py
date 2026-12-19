@@ -2,7 +2,7 @@
 
 רק מי שמופיע בטבלת approved_users יכול להירשם, והתפקיד שלו נלקח מהרשימה.
 אדמין מעלה את הרשימה כקובץ CSV עם העמודות: email, full_name, role, course_codes
-(קודי קורסים מופרדים ב-; למשל CS101;CS202).
+(קודי קורסים מופרדים ב-; למשל CS101;CS202), או מוסיף משתמש בודד.
 """
 import csv
 import io
@@ -35,7 +35,7 @@ def _valid_email(email: str) -> bool:
 def parse_approved_csv(text: str):
     """מחזיר (rows, errors). כל שגיאה כוללת את מספר השורה בקובץ."""
     rows, errors, seen = [], [], set()
-    reader = csv.DictReader(io.StringIO(text.lstrip("﻿")))
+    reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
     headers = [h.strip().lower() for h in (reader.fieldnames or [])]
     missing = [c for c in REQUIRED_COLUMNS if c not in headers]
     if missing:
@@ -83,6 +83,57 @@ def find_approved_user(supabase, email: str):
 
 class ApprovedCsvRequest(BaseModel):
     csv: str
+
+
+class ApprovedUserCreateRequest(BaseModel):
+    email: str
+    full_name: str
+    role: str = "student"
+    course_codes: list[str] = []
+
+
+@router.post("/admin/approved-users")
+def add_approved_user(body: ApprovedUserCreateRequest, current_user: dict = Depends(require_admin)):
+    email = body.email.strip().lower()
+    full_name = body.full_name.strip()
+    role = (body.role or "student").strip().lower()
+    codes = [c.strip().upper() for c in (body.course_codes or []) if c.strip()]
+
+    parts = email.split("@")
+    if (
+        not _valid_email(email)
+        or len(parts) != 2
+        or not parts[0]
+        or parts[1].startswith(".")
+        or parts[1].endswith(".")
+        or ".." in parts[1]
+    ):
+        raise HTTPException(status_code=400, detail="כתובת דוא״ל לא תקינה")
+    if not full_name:
+        raise HTTPException(status_code=400, detail="יש להזין שם מלא")
+    if role not in APPROVED_ROLES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"תפקיד לא תקין ({role}). מותר: student, lecturer, admin",
+        )
+
+    supabase = _get_supabase()
+    if not supabase:
+        raise HTTPException(status_code=500, detail="חיבור ל-Supabase אינו מוגדר בשרת")
+
+    row = {
+        "email": email,
+        "full_name": full_name,
+        "role": role,
+        "course_codes": codes,
+    }
+    try:
+        res = supabase.table("approved_users").upsert(row, on_conflict="email").execute()
+    except Exception:
+        raise HTTPException(status_code=500, detail="שמירת המשתמש במסד הנתונים נכשלה")
+
+    saved = res.data[0] if res.data else row
+    return {"success": True, "approved_user": saved}
 
 
 @router.post("/admin/approved-users/import")

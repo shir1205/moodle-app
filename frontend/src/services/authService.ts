@@ -1,10 +1,10 @@
 /**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- * 
- * AuthService for CampuScope
- * Handles authentication, registration, email verification, TOTP 2FA for lecturers,
- * backup codes, user management RBAC, and audit logs.
+- @license
+- SPDX-License-Identifier: Apache-2.0
+- 
+- AuthService for CampuScope
+- Handles authentication, registration, email verification, TOTP 2FA for lecturers,
+- backup codes, user management RBAC, and audit logs.
  */
 
 import { User, AuditLogEntry } from '../types';
@@ -33,15 +33,6 @@ export class AuthService {
       if (currentUsers.some((u) => u.id === 'user-lecturer-new')) {
         currentUsers = currentUsers.filter((u) => u.id !== 'user-lecturer-new');
         updated = true;
-      }
-
-      // Ensure seed user-ta-1 is present
-      if (!currentUsers.some((u) => u.id === 'user-ta-1')) {
-        const taUser = SEED_USERS.find((u) => u.id === 'user-ta-1');
-        if (taUser) {
-          currentUsers.push(taUser);
-          updated = true;
-        }
       }
 
       // Ensure all users have password and default password123
@@ -144,7 +135,7 @@ export class AuthService {
     };
   }
 
- static async register(params: {
+  static async register(params: {
     name: string;
     email: string;
     department: string;
@@ -265,14 +256,7 @@ export class AuthService {
   } {
     this.init();
     const users = this.getUsers();
-    const user = users.find(
-      (u) =>
-        u.email.toLowerCase() === email.toLowerCase() ||
-        (u.id === 'user-ta-1' &&
-          (email.toLowerCase() === 'ta@campuscope.ac.il' ||
-            email.toLowerCase() === 'itai.ta@campuscope.ac.il' ||
-            email.toLowerCase() === 'ta@campus.ac.il'))
-    );
+    const user = users.find((u) => u.email.toLowerCase() === email.toLowerCase());
 
     if (!user) {
       return { success: false, error: 'הקוד שגוי, נסי שוב' };
@@ -304,7 +288,7 @@ export class AuthService {
       return { success: true, user, requires2FA: true, requiresFirstTime2FASetup: false };
     }
 
-    // Students, TA, and Admin do not require 2FA
+    // Students and Admin do not require 2FA
     this.setCurrentUser(user);
     return { success: true, user, requires2FA: false };
   }
@@ -349,14 +333,7 @@ export class AuthService {
     this.init();
     const cleanEmail = email.trim().toLowerCase();
     const users = this.getUsers();
-    const userIndex = users.findIndex(
-      (u) =>
-        u.email.toLowerCase() === cleanEmail ||
-        (u.id === 'user-ta-1' &&
-          (cleanEmail === 'ta@campuscope.ac.il' ||
-            cleanEmail === 'itai.ta@campuscope.ac.il' ||
-            cleanEmail === 'ta@campus.ac.il'))
-    );
+    const userIndex = users.findIndex((u) => u.email.toLowerCase() === cleanEmail);
 
     const neutralMessage = 'אם הכתובת קיימת במערכת, נשלחה אליה סיסמה זמנית';
 

@@ -321,30 +321,30 @@ export const CourseDetailPage: React.FC = () => {
         </div>
       </div>
 
-      {/* AI Assistant Quick Banner - לסטודנטים בלבד (המרצה לא משתמש בעוזר) */}
+      {/* AI Assistant Quick Banner (Scenario 3 Gateway) */}
       {role === ROLES.STUDENT && (
-      <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-500/10 via-teal-500/10 to-indigo-500/10 border border-indigo-200 dark:border-indigo-900/60 flex flex-col sm:flex-row items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-            <Sparkles className="w-5 h-5" />
+        <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-500/10 via-teal-500/10 to-indigo-500/10 border border-indigo-200 dark:border-indigo-900/60 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                עוזר ה-AI החכם של הקורס זמין עבורך
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                צ׳אט חכם עם הקשר הקורס, מחולל סיכומים, מחולל תרגולים עם אבחון נושאים חלשים ומשוב אוטומטי על מטלות
+              </p>
+            </div>
           </div>
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              עוזר ה-AI החכם של הקורס זמין עבורך
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              צ׳אט חכם עם הקשר הקורס, מחולל סיכומים, מחולל תרגולים עם אבחון נושאים חלשים ומשוב אוטומטי על מטלות
-            </p>
-          </div>
+          <Link
+            to={`/ai-assistant?courseId=${course.id}`}
+            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl transition-colors whitespace-nowrap shadow-sm shrink-0 flex items-center gap-1.5"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>פתח את עוזר ה-AI</span>
+          </Link>
         </div>
-        <Link
-          to={`/ai-assistant?courseId=${course.id}`}
-          className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl transition-colors whitespace-nowrap shadow-sm shrink-0 flex items-center gap-1.5"
-        >
-          <Sparkles className="w-3.5 h-3.5" />
-          <span>פתח את עוזר ה-AI</span>
-        </Link>
-      </div>
       )}
 
       {/* Tabs & Controls */}
