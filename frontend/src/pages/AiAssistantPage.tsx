@@ -232,6 +232,8 @@ export const AiAssistantPage: React.FC = () => {
   const [practiceLoading, setPracticeLoading] = useState(false);
   const [practiceStudiedUpTo, setPracticeStudiedUpTo] = useState('');
   const [practiceNotice, setPracticeNotice] = useState('');
+  const [practiceInfo, setPracticeInfo] = useState('');
+  const [practiceScopeOptions, setPracticeScopeOptions] = useState<string[]>([]);
   const [userAnswers, setUserAnswers] = useState<Record<string, number>>({});
   const [revealedSolutions, setRevealedSolutions] = useState(false);
 
@@ -373,12 +375,26 @@ export const AiAssistantPage: React.FC = () => {
     }
   };
 
+  // Story 3.5: "עד איפה למדתי" suggestions come from the course's real materials
+  useEffect(() => {
+    let cancelled = false;
+    setPracticeScopeOptions([]);
+    if (!selectedCourseId) return;
+    AiService.getPracticeScope(selectedCourseId).then((titles) => {
+      if (!cancelled) setPracticeScopeOptions(titles);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCourseId]);
+
   // Handle Practice Quiz Generation
    const handleGeneratePractice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (practiceLoading) return;
     setPracticeLoading(true);
     setPracticeNotice('');
+    setPracticeInfo('');
     setUserAnswers({});
     setRevealedSolutions(false);
 
@@ -387,9 +403,11 @@ export const AiAssistantPage: React.FC = () => {
         practiceTopic || (selectedCourse ? selectedCourse.title : 'מדעי המחשב'),
         practiceDifficulty,
         practiceCount,
-        practiceStudiedUpTo
+        practiceStudiedUpTo,
+        selectedCourseId || undefined
       );
       setPracticeQuiz(res.quiz);
+      setPracticeInfo(res.notice || '');
     } catch (error) {
       setPracticeQuiz(null);
       setPracticeNotice((error as Error)?.message || AI_CONFIG.BUSY_FALLBACK_MESSAGE);
@@ -829,6 +847,7 @@ export const AiAssistantPage: React.FC = () => {
                   type="text"
                   value={practiceTopic}
                   onChange={(e) => setPracticeTopic(e.target.value)}
+                  maxLength={200}
                   placeholder={selectedCourse ? `למשל: יסודות ${selectedCourse.title}` : 'נושא התרגול...'}
                   className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                 />
@@ -856,10 +875,16 @@ export const AiAssistantPage: React.FC = () => {
                   type="text"
                   value={practiceStudiedUpTo}
                   onChange={(e) => setPracticeStudiedUpTo(e.target.value)}
+                  list="practice-scope-list"
                   placeholder="למשל: עד יחידה 4 - עצי חיפוש בינאריים"
                   maxLength={200}
                   className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                 />
+                <datalist id="practice-scope-list">
+                  {practiceScopeOptions.map((title) => (
+                    <option key={title} value={title} />
+                  ))}
+                </datalist>
               </div>
 
               <div>
@@ -888,6 +913,13 @@ export const AiAssistantPage: React.FC = () => {
                 <RotateCcw className="w-3 h-3" />
                 <span>נסה שוב</span>
               </button>
+            </div>
+          )}
+
+          {practiceInfo && (
+            <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-200 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4" />
+              <span>{practiceInfo}</span>
             </div>
           )}
 

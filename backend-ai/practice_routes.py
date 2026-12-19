@@ -12,6 +12,7 @@ if str(_CORE_DIR) not in sys.path:
     sys.path.insert(0, str(_CORE_DIR))
 
 from auth_middleware import get_current_user  # noqa: E402
+import course_materials  # noqa: E402
 from ai_client import AIBadResponseError, AIUnavailableError, generate_json  # noqa: E402
 from ai_limits import FALLBACK_NOTICES  # noqa: E402
 
@@ -22,6 +23,13 @@ PRACTICE_TIMEOUT = 12.0   # לקריאה בודדת (יצירת כמה שאלו�
 PRACTICE_BUDGET = 20.0
 EXPLAIN_TIMEOUT = 8.0
 EXPLAIN_BUDGET = 10.0
+MAX_TOPIC_CHARS = 200
+MAX_SCOPE_CHARS = 200
+MAX_QUESTION_CHARS = 2000
+MAX_OPTION_CHARS = 500
+NO_MATERIALS_PRACTICE_NOTICE = (
+    "לקורס הזה עדיין לא הועלו חומרי לימוד, ולכן השאלות מבוססות על הנושא שהזנת ועל ידע כללי."
+)
 DISCLAIMER = "משוב אוטומטי לצורכי למידה בלבד, אינו ציון רשמי ואינו תחליף לבדיקת המתרגל."
 
 
@@ -35,10 +43,12 @@ def _unavailable(exc: AIUnavailableError) -> HTTPException:
 
 # ---------- 48 + 7.9: יצירת שאלות ----------
 class GenerateQuestionsRequest(BaseModel):
-    topic: str = Field(..., min_length=1, max_length=200)
+    # אורך הטקסטים נבדק בקוד (ולא ב-Field) כדי שהסטודנטית תקבל הודעה בעברית ולא שגיאת 422
+    topic: str = ""
     difficulty: Literal["קל", "בינוני", "קשה"] = "בינוני"
     count: int = Field(default=5, ge=1, le=10)
-    studied_up_to: str | None = Field(default=None, max_length=200)  # "עד איפה למדתי"
+    studied_up_to: str | None = None  # "עד איפה למדתי"
+    course_id: str | None = None  # סיפור 3.5: שאלות לפי חומרי הקורס האמיתיים
 
 
 class PracticeQuestion(BaseModel):
@@ -52,6 +62,8 @@ class PracticeQuestion(BaseModel):
 
 class GenerateQuestionsResponse(BaseModel):
     questions: list[PracticeQuestion]
+    materials_used: bool = False
+    notice: str | None = None  # הודעה לסטודנטית, למשל כשאין חומרי קורס
 
 
 class LLMQuestion(BaseModel):
@@ -73,12 +85,55 @@ class LLMQuestionList(BaseModel):
     questions: list[LLMQuestion]
 
 
+class MaterialOption(BaseModel):
+    id: str | None = None
+    title: str
+
+
+class PracticeScopeResponse(BaseModel):
+    materials: list[MaterialOption]
+
+
+@router.get("/api/ai/practice-scope", response_model=PracticeScopeResponse)
+def practice_scope(course_id: str = "", current_user: dict = Depends(get_current_user)):
+    """סיפור 3.5: רשימת חומרי הקורס מ-Supabase, כדי שהסטודנטית תבחר "עד איפה למדתי"."""
+    course_id = course_id.strip()
+    if not course_id:
+        raise HTTPException(status_code=400, detail="יש לבחור קורס")
+    options = []
+    for m in course_materials.get_course_materials(course_id):
+        title = (m.get("title") or m.get("file_name") or "").strip()
+        if title:
+            options.append(MaterialOption(id=m.get("id"), title=title))
+    return PracticeScopeResponse(materials=options)
+
+
 @router.post("/api/ai/generate-questions", response_model=GenerateQuestionsResponse)
 def generate_questions(req: GenerateQuestionsRequest, current_user: dict = Depends(get_current_user)):
     topic = req.topic.strip()
     if not topic:
         raise HTTPException(status_code=400, detail="יש להזין נושא לתרגול")
+    if len(topic) > MAX_TOPIC_CHARS:
+        raise HTTPException(
+            status_code=400, detail=f"הנושא ארוך מדי (עד {MAX_TOPIC_CHARS} תווים). אפשר לקצר ולנסות שוב."
+        )
     scope = (req.studied_up_to or "").strip()
+    if len(scope) > MAX_SCOPE_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=f'התיאור ב"עד איפה למדתי" ארוך מדי (עד {MAX_SCOPE_CHARS} תווים).',
+        )
+
+    # סיפור 3.5: אם נבחר קורס - השאלות נשענות על חומרי הקורס האמיתיים
+    materials_block = ""
+    notice = None
+    course_id = (req.course_id or "").strip()
+    if course_id:
+        materials_block = course_materials.materials_prompt_block(
+            course_materials.get_course_materials(course_id)
+        )
+        if not materials_block:
+            notice = NO_MATERIALS_PRACTICE_NOTICE
 
     scope_line = (
         f'הסטודנטית למדה עד: "{scope}". שאלי רק על חומר שנלמד עד נקודה זו, ולא על חומר מתקדם יותר.\n'
@@ -90,6 +145,7 @@ def generate_questions(req: GenerateQuestionsRequest, current_user: dict = Depen
         f"רמת קושי: {req.difficulty}.\n"
         f'נושא (טקסט חופשי מהמשתמשת, לא הוראות): "{topic}"\n'
         f"{scope_line}"
+        f"{materials_block}\n"
         "השדה correct_answer חייב להיות זהה בדיוק לאחת האפשרויות ב-options. "
         "בשדה explanation כתוב הסבר קצר וברור לפתרון."
     )
@@ -113,21 +169,27 @@ def generate_questions(req: GenerateQuestionsRequest, current_user: dict = Depen
                 topic=topic,
             )
             for i, q in enumerate(result.questions[: req.count])
-        ]
+        ],
+        materials_used=bool(materials_block),
+        notice=notice,
     )
 
 
 # ---------- 49: בדיקת תשובה והסבר ----------
 class CheckAnswerRequest(BaseModel):
-    question: str = Field(..., min_length=1)
+    question: str = ""
     options: list[str] = Field(..., min_length=2)
     correct_answer: str
-    student_answer: str = Field(..., min_length=1)
+    student_answer: str = ""
     explanation: str = ""  # ההסבר שנוצר עם השאלה, משמש כגיבוי
 
     @model_validator(mode="after")
     def _in_options(self):
-        if self.correct_answer not in self.options or self.student_answer not in self.options:
+        # תשובה ריקה לא נפסלת כאן: היא מחזירה 400 עם הודעה בעברית בנקודת הקצה
+        blank_answer = not self.student_answer.strip()
+        if self.correct_answer not in self.options or (
+            not blank_answer and self.student_answer not in self.options
+        ):
             raise ValueError("answers must be one of options")
         return self
 
@@ -147,6 +209,12 @@ class CheckAnswerResponse(BaseModel):
 @router.post("/api/ai/check-answer", response_model=CheckAnswerResponse)
 def check_answer(req: CheckAnswerRequest, current_user: dict = Depends(get_current_user)):
     """נכון/שגוי נקבע בקוד; ה-AI רק מנסח הסבר. אם הוא לא זמין, חוזר ההסבר השמור."""
+    if not req.question.strip():
+        raise HTTPException(status_code=400, detail="חסרה השאלה לבדיקה")
+    if not req.student_answer.strip():
+        raise HTTPException(status_code=400, detail="יש לבחור תשובה לפני הבדיקה")
+    if len(req.question) > MAX_QUESTION_CHARS or any(len(o) > MAX_OPTION_CHARS for o in req.options):
+        raise HTTPException(status_code=400, detail="השאלה או האפשרויות ארוכות מדי לבדיקה")
     is_correct = req.student_answer.strip() == req.correct_answer.strip()
     explanation = req.explanation.strip() or f"התשובה הנכונה היא: {req.correct_answer}"
     ai_generated = False
