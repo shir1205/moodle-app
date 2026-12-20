@@ -120,6 +120,13 @@ def test_practice_scope_lists_real_material_titles(monkeypatch):
     assert [m["title"] for m in r.json()["materials"]] == ["שבוע 1 - מערכים", "שבוע 2 - עצי AVL"]
 
 
+def test_practice_scope_shows_each_title_once(monkeypatch):
+    same = {"id": "x", "title": "Lecture 1 Slides"}
+    with_materials(monkeypatch, [same, {**same, "id": "y"}, {**same, "id": "z"}, MATERIALS[0]])
+    r = client.get("/api/ai/practice-scope", params={"course_id": "course-ds-101"})
+    assert [m["title"] for m in r.json()["materials"]] == ["Lecture 1 Slides", "שבוע 1 - מערכים"]
+
+
 def test_practice_scope_empty_course_returns_empty_list(monkeypatch):
     with_materials(monkeypatch, [])
     r = client.get("/api/ai/practice-scope", params={"course_id": "CS101"})

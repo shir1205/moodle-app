@@ -101,9 +101,12 @@ def practice_scope(course_id: str = "", current_user: dict = Depends(get_current
     if not course_id:
         raise HTTPException(status_code=400, detail="יש לבחור קורס")
     options = []
+    seen: set[str] = set()
     for m in course_materials.get_course_materials(course_id):
         title = (m.get("title") or m.get("file_name") or "").strip()
-        if title:
+        # אותו חומר יכול להיות מועלה כמה פעמים - בהצעות מציגים כל כותרת פעם אחת
+        if title and title not in seen:
+            seen.add(title)
             options.append(MaterialOption(id=m.get("id"), title=title))
     return PracticeScopeResponse(materials=options)
 
