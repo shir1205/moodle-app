@@ -167,6 +167,7 @@ export interface NotificationPreference {
   reminderEmail: boolean;
   lecturerMessageInApp: boolean;
   lecturerMessageEmail: boolean;
+  submissionInApp?: boolean;
 }
 
 export interface AuditLogEntry {

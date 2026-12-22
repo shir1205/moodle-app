@@ -173,7 +173,7 @@ def test_assignment_published_creates_notifications_and_respects_email_preferenc
         assert set(row.keys()) == {"user_id", "title", "message", "is_read", "link"}
         assert "type" not in row
         assert row["is_read"] is False
-        assert row["link"] == "/courses/course-cs101"
+        assert row["link"] == "/courses/course-cs101/assignments/assign-1234"
         assert "מטלה 3 - גרפים" in row["title"]
         assert "25/12/2026 23:59" in row["message"]
         assert "2026-12-25T" not in row["message"]

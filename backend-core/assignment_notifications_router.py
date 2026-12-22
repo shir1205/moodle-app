@@ -160,7 +160,7 @@ def _build_notification_content(
     email_body = (
         f"שלום,\n\n"
         f"{message}\n"
-        f"ניתן לצפות במטלה ולהגיש אותה דרך המערכת (קישור: /courses/{payload.course_id}).\n\n"
+        f"ניתן לצפות במטלה ולהגיש אותה דרך המערכת (קישור: /courses/{payload.course_id}/assignments/{payload.assignment_id}).\n\n"
         f"בהצלחה,\nצוות CampuScope"
     )
     return title, message, email_body
@@ -264,10 +264,11 @@ def notify_assignment_published(
 
     # 3. Fetch notification_preferences (default new_assignment_email=True when row absent)
     email_pref_by_user: dict[str, bool] = {}
+    in_app_off: set[str] = set()
     try:
         prefs_res = (
             supabase.table("notification_preferences")
-            .select("user_id, new_assignment_email")
+            .select("user_id, new_assignment_email, new_assignment_in_app")
             .in_("user_id", eligible_student_ids)
             .execute()
         )
@@ -276,6 +277,8 @@ def notify_assignment_published(
             if uid:
                 raw_pref = pref_row.get("new_assignment_email")
                 email_pref_by_user[uid] = True if raw_pref is None else bool(raw_pref)
+                if pref_row.get("new_assignment_in_app") is False:
+                    in_app_off.add(uid)
     except Exception as exc:
         logger.warning(
             "Failed to query notification_preferences for course_id=%s (%s); defaulting new_assignment_email=True",
@@ -290,7 +293,7 @@ def notify_assignment_published(
         payload.course_name,
     )
     title, message, email_body = _build_notification_content(payload, resolved_course_label)
-    link = f"/courses/{payload.course_id}"
+    link = f"/courses/{payload.course_id}/assignments/{payload.assignment_id}"
 
     notifications_created = 0
     emails_sent = 0
@@ -305,16 +308,17 @@ def notify_assignment_published(
             "is_read": False,
             "link": link,
         }
-        try:
-            supabase.table("notifications").insert(notification_row).execute()
-            notifications_created += 1
-        except Exception as exc:
-            logger.error(
-                "Failed to insert notification for student_id=%s (assignment_id=%s): %s",
-                student_id,
-                payload.assignment_id,
-                exc,
-            )
+        if student_id not in in_app_off:
+            try:
+                supabase.table("notifications").insert(notification_row).execute()
+                notifications_created += 1
+            except Exception as exc:
+                logger.error(
+                    "Failed to insert notification for student_id=%s (assignment_id=%s): %s",
+                    student_id,
+                    payload.assignment_id,
+                    exc,
+                )
 
         wants_email = email_pref_by_user.get(student_id, True)
         user_email = (users_by_id.get(student_id) or {}).get("email")
