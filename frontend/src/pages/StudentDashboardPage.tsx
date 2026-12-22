@@ -4,6 +4,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { CourseService } from '../services/courseService';
 import {
@@ -422,7 +423,7 @@ export const StudentDashboardPage: React.FC = () => {
                   מטלות שהוגשו
                 </div>
                 <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
-                  {progress.completed_assignments_count} / {progress.total_assignments_count}
+                  <bdi dir="ltr">{progress.completed_assignments_count} / {progress.total_assignments_count}</bdi>
                 </div>
                 <div className="text-[11px] text-slate-400 mt-0.5">
                   מטלות פעילות
@@ -464,7 +465,7 @@ export const StudentDashboardPage: React.FC = () => {
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-slate-500">
                         <span>
-                          התקדמות: {course.completion_rate_percent}% ({course.completed_assignments_count}/{course.total_assignments_count})
+                          התקדמות: {course.completion_rate_percent}% <bdi dir="ltr">({course.completed_assignments_count}/{course.total_assignments_count})</bdi>
                         </span>
                         <span className="font-bold text-indigo-600 dark:text-indigo-400">
                           אישי: {course.average_grade !== null ? course.average_grade : '—'}
@@ -653,7 +654,7 @@ export const StudentDashboardPage: React.FC = () => {
                                       : 'text-rose-600'
                                   }
                                 >
-                                  {g.student_grade} / {g.max_grade}
+                                  <bdi dir="ltr">{g.student_grade} / {g.max_grade}</bdi>
                                 </span>
                               ) : (
                                 <span className="text-slate-400 font-normal">
@@ -692,9 +693,11 @@ export const StudentDashboardPage: React.FC = () => {
               ) : (
                 <div className="space-y-3">
                   {progress.upcoming_assignments.map((a) => (
-                    <div
+                    <Link
                       key={a.id}
-                      className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-2"
+                      to={`/courses/${a.course_id}/assignments/${a.id}`}
+                      data-testid="upcoming-assignment"
+                      className="block hover:border-indigo-400 transition-colors p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-2"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1">
@@ -710,7 +713,7 @@ export const StudentDashboardPage: React.FC = () => {
                         <Calendar className="w-3.5 h-3.5" />
                         <span>מועד יעד: {formatDate(a.due_date, true)}</span>
                       </div>
-                    </div>
+                    </Link>
                   ))}
                 </div>
               )}

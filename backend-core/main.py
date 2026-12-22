@@ -22,6 +22,7 @@ from notifications_router import router as notifications_router
 from assignment_notifications_router import router as assignment_notifications_router
 from analytics_router import router as analytics_router
 from admin_router import router as admin_router
+from email_status_router import router as email_status_router
 from approved_users import (
     router as approved_users_router,
     approval_required,
@@ -37,6 +38,7 @@ app.include_router(notifications_router)
 app.include_router(assignment_notifications_router)
 app.include_router(analytics_router)
 app.include_router(admin_router)
+app.include_router(email_status_router)
 app.include_router(approved_users_router)
 
 # מאפשר ל-Frontend (פורט 3000) לפנות לשירות

@@ -138,7 +138,7 @@ def _send_via_smtp(
         return EmailResult(status="failed", provider="smtp", error=str(exc))
 
 
-def send_email(to_email: str, subject: str, body_text: str) -> EmailResult:
+def _deliver(to_email: str, subject: str, body_text: str) -> EmailResult:
     """Send a plain-text email using configured environment variables.
 
     Never raises exceptions; failures and missing configuration are logged cleanly.
@@ -180,3 +180,22 @@ def send_email(to_email: str, subject: str, body_text: str) -> EmailResult:
         recipient,
     )
     return EmailResult(status="skipped", provider="none", error="provider_not_configured")
+
+
+# מונה בזיכרון (מתאפס בהפעלה מחדש של השרת) - ליקוי 14
+STATS = {"sent": 0, "failed": 0}
+
+
+def send_email(to_email: str, subject: str, body_text: str) -> EmailResult:
+    result = _deliver(to_email, subject, body_text)
+    if result.status in STATS:
+        STATS[result.status] += 1
+    return result
+
+
+def provider_name() -> str:
+    if os.getenv("RESEND_API_KEY", "").strip():
+        return "resend"
+    if all(os.getenv(k, "").strip() for k in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD")):
+        return "smtp"
+    return "none"

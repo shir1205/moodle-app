@@ -4,6 +4,7 @@
  */
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { AuthService } from '../services/authService';
@@ -27,6 +28,7 @@ import {
   fetchUserCourseAssignments,
   unenrollStudentFromCourse,
 } from '../services/coursesApi';
+import { EmailStatusPanel } from '../components/EmailStatusPanel';
 import { Modal } from '../components/common/Modal';
 import { ROLES, ROLE_LABELS, UserRole } from '../config/constants';
 import {
@@ -49,7 +51,14 @@ export const AdminControlPage: React.FC = () => {
   const { currentUser, refreshUsers } = useAuth();
   const { showToast } = useToast();
 
-  const [activeTab, setActiveTab] = useState<'control' | 'users' | 'audit'>('control');
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const activeTab: 'control' | 'users' | 'audit' = pathname.endsWith('/users')
+    ? 'users'
+    : pathname.endsWith('/audit')
+      ? 'audit'
+      : 'control';
+  const setActiveTab = (tab: 'control' | 'users' | 'audit') => navigate(`/admin/${tab}`);
 
   // System Settings state
   const [settings, setSettings] = useState<SystemSettings>(() =>
@@ -524,48 +533,7 @@ export const AdminControlPage: React.FC = () => {
       {/* TAB 1: S4-T6 ADMIN CONTROL & MONITORING */}
       {activeTab === 'control' && (
         <div className="space-y-6">
-          {/* 4 Telemetry Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-            <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-              <div className="text-xs text-slate-500 font-semibold mb-1">התראות שנשלחו היום</div>
-              <div className="text-2xl font-black text-indigo-600 dark:text-indigo-400 tabular-nums">
-                {deliveryStats.todayTotal}
-              </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                {deliveryStats.todayInApp} באתר · {deliveryStats.todayEmail} בדוא״ל
-              </div>
-            </div>
-            <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-              <div className="text-xs text-slate-500 font-semibold mb-1">שיעור הצלחת מיילים</div>
-              <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-                {deliveryStats.emailSuccessRate !== null
-                  ? `${deliveryStats.emailSuccessRate}%`
-                  : 'לא זמין'}
-              </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                {deliveryStats.emailSuccessRate !== null
-                  ? 'מתוך הודעות הדוא״ל שתועדו היום'
-                  : 'אין נתוני שליחת מיילים מהשרת'}
-              </div>
-            </div>
-            <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-              <div className="text-xs text-slate-500 font-semibold mb-1">זמן תגובת אנליטיקה</div>
-              <div className="text-lg font-bold text-slate-500 dark:text-slate-400">לא זמין</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                מדד זמן תגובה טרם חובר לשרת (יעד: &lt; 2000ms)
-              </div>
-            </div>
-            <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-              <div className="text-xs text-slate-500 font-semibold mb-1">סטטוס שרת הדואר</div>
-              <div className="text-lg font-bold text-slate-500 dark:text-slate-400 flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-slate-400" />
-                <span>לא זמין בשרת</span>
-              </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                ניטור SMTP בזמן אמת אינו מחובר לשרת
-              </div>
-            </div>
-          </div>
+          <EmailStatusPanel />
 
           {/* System Settings & Thresholds Configuration */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -623,31 +591,6 @@ export const AdminControlPage: React.FC = () => {
               </div>
             </form>
 
-            {/* SMTP Diagnostics */}
-            <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-              <div className="flex items-center gap-2">
-                <Server className="w-5 h-5 text-teal-600" />
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  בדיקת תקינות שרת דואר יוצא (SMTP Test)
-                </h3>
-              </div>
-              <p className="text-xs text-slate-500">
-                בדיקת תקשורת עם שרת ה-SMTP לשליחת הודעות אימות, ציונים והתראות עידוד לסטודנטים.
-              </p>
-              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>נתוני SMTP ובדיקת חיבור בזמן אמת אינם זמינים כרגע מהשרת.</span>
-              </div>
-
-              <button
-                type="button"
-                disabled
-                className="w-full py-2.5 bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-bold rounded-xl flex items-center justify-center gap-2 cursor-not-allowed"
-              >
-                <Mail className="w-4 h-4" />
-                <span>בדיקת חיבור SMTP אינה זמינה בשרת כרגע</span>
-              </button>
-            </div>
           </div>
 
           {/* Real-time Notification Dispatch Log */}
