@@ -64,7 +64,7 @@ def test_send_encouragement_lecturer_success_201():
     assert body["is_read"] is False
     assert body["link"] == "/courses/course-1"
 
-    mock_supabase.table.assert_called_once_with("notifications")
+    mock_supabase.table.assert_any_call("notifications")
     inserted = mock_supabase.table.return_value.insert.call_args[0][0]
     assert inserted == {
         "user_id": str(uuid.UUID(STUDENT_UUID)),

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from supabase import Client, create_client
@@ -23,6 +23,7 @@ if str(_CORE_DIR) not in sys.path:
 from auth_middleware import get_current_user as get_authenticated_user  # noqa: E402
 from notification_trigger import trigger_assignment_published_notifications  # noqa: E402
 from rbac import require_roles  # noqa: E402
+from event_notifications import notify_grade_published, notify_new_submission  # noqa: E402
 
 logger = logging.getLogger("backend-courses")
 
@@ -1137,6 +1138,7 @@ def delete_assignment(
 @app.post("/api/assignments/{assignment_id}/submit", status_code=201)
 async def submit_or_replace_solution(
     assignment_id: str,
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     user: dict = Depends(get_authenticated_user),
 ):
@@ -1207,6 +1209,7 @@ async def submit_or_replace_solution(
             "p_submitted_at": now_utc.isoformat(),
         },
     ).execute()
+    background_tasks.add_task(notify_new_submission, submissions_db, assignment_id)
     return res.data[0]
 
 
@@ -1294,6 +1297,7 @@ def save_grade_draft(
 @app.post("/api/submissions/{submission_id}/grade/publish")
 def publish_submission_grade(
     submission_id: str,
+    background_tasks: BackgroundTasks,
     assignment_info: dict = Depends(require_grading_access),
 ):
     result = (
@@ -1310,6 +1314,7 @@ def publish_submission_grade(
             detail="אין טיוטת ציון זמינה לפרסום.",
         )
 
+    background_tasks.add_task(notify_grade_published, submissions_db, submission_id)
     return result.data[0]
 
 

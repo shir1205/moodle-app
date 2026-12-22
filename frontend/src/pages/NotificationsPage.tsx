@@ -13,6 +13,8 @@ import {
   formatNotificationDateTime,
 } from '../services/notificationService';
 import { getAuthToken } from '../services/apiClient';
+import { CourseService } from '../services/courseService';
+import { ROLES } from '../config/constants';
 import { Notification, NotificationPreference, NotificationType } from '../types';
 import { EmptyState } from '../components/common/EmptyState';
 import {
@@ -31,6 +33,8 @@ import {
   RefreshCw,
 } from 'lucide-react';
 
+const courseIdOf = (link?: string) => link?.match(/^\/courses\/([^/?#]+)/)?.[1];
+
 export const NotificationsPage: React.FC = () => {
   const { currentUser, refreshUnreadCount } = useAuth();
   const { showToast } = useToast();
@@ -47,6 +51,19 @@ export const NotificationsPage: React.FC = () => {
   );
   const [notificationsError, setNotificationsError] = useState<string | null>(null);
   const [isMarkingAll, setIsMarkingAll] = useState(false);
+
+  const [courseFilter, setCourseFilter] = useState('all');
+  const [courseNames, setCourseNames] = useState<Record<string, string>>({});
+  const isStaff = currentUser?.role === ROLES.LECTURER;
+
+  useEffect(() => {
+    if (!getAuthToken()) return;
+    CourseService.fetchMyCoursesFromApi()
+      .then((list) =>
+        setCourseNames(Object.fromEntries(list.map((c) => [c.id, `${c.code} - ${c.title}`])))
+      )
+      .catch(() => setCourseNames({}));
+  }, [currentUser?.id]);
 
   // Preferences state
   const [prefs, setPrefs] = useState<NotificationPreference>(() => ({
@@ -136,10 +153,14 @@ export const NotificationsPage: React.FC = () => {
     loadPreferences();
   }, [currentUser?.id, loadPreferences]);
 
-  const filteredNotifications =
+  const byStatus =
     filterType === 'unread'
       ? (unreadNotifications ?? notifications.filter((n) => !n.isRead))
       : notifications;
+  const filteredNotifications =
+    courseFilter === 'all'
+      ? byStatus
+      : byStatus.filter((n) => courseIdOf(n.link) === courseFilter);
 
   const handleMarkAllAsRead = async () => {
     if (!currentUser || isMarkingAll) return;
@@ -297,6 +318,20 @@ export const NotificationsPage: React.FC = () => {
             >
               לא נקראו ({notifications.filter((n) => !n.isRead).length})
             </button>
+            <select
+              data-testid="course-filter"
+              aria-label="סינון לפי קורס"
+              value={courseFilter}
+              onChange={(e) => setCourseFilter(e.target.value)}
+              className="ms-auto px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+            >
+              <option value="all">כל הקורסים</option>
+              {Object.entries(courseNames).map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
           </div>
 
           {/* Notifications List */}
@@ -451,6 +486,24 @@ export const NotificationsPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {isStaff ? (
+                    <tr>
+                      <td className="py-3.5 px-4 font-bold text-slate-900 dark:text-white">
+                        הגשה חדשה של סטודנט
+                      </td>
+                      <td className="py-3.5 px-4 text-center">
+                        <input
+                          type="checkbox"
+                          data-testid="pref-submission"
+                          checked={prefs.submissionInApp !== false}
+                          onChange={(e) => setPrefs({ ...prefs, submissionInApp: e.target.checked })}
+                          className="rounded text-indigo-600 focus:ring-indigo-500"
+                        />
+                      </td>
+                      <td className="py-3.5 px-4 text-center text-slate-400">—</td>
+                    </tr>
+                  ) : (
+                    <>
                   {/* Event 1: Grade published */}
                   <tr>
                     <td className="py-3.5 px-4 font-bold text-slate-900 dark:text-white">
@@ -573,6 +626,8 @@ export const NotificationsPage: React.FC = () => {
                       />
                     </td>
                   </tr>
+                    </>
+                  )}
                 </tbody>
               </table>
             </div>
