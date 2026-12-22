@@ -74,7 +74,7 @@ export function formatEmbeddedIsoDates(text?: string | null): string {
 function inferBackendNotificationType(row: BackendNotification): NotificationType {
   const title = (row.title || '').trim();
   const message = (row.message || '').trim();
-  if (title.includes('מטלה חדשה') || message.includes('פורסמה מטלה חדשה')) {
+  if (title.includes('הגשה חדשה') || title.includes('מטלה חדשה') || message.includes('פורסמה מטלה חדשה')) {
     return 'assignment';
   }
   if (title.includes('ציון')) {
@@ -111,6 +111,7 @@ interface BackendNotificationPreference {
   reminder_email: boolean;
   lecturer_message_in_app: boolean;
   lecturer_message_email: boolean;
+  submission_in_app?: boolean;
 }
 
 export class NotificationService {
@@ -152,6 +153,7 @@ export class NotificationService {
       reminderEmail: Boolean(row.reminder_email),
       lecturerMessageInApp: Boolean(row.lecturer_message_in_app),
       lecturerMessageEmail: Boolean(row.lecturer_message_email),
+      submissionInApp: row.submission_in_app !== false,
     };
   }
 
@@ -167,6 +169,7 @@ export class NotificationService {
       reminder_email: pref.reminderEmail,
       lecturer_message_in_app: pref.lecturerMessageInApp,
       lecturer_message_email: pref.lecturerMessageEmail,
+      submission_in_app: pref.submissionInApp !== false,
     };
   }
 
@@ -209,25 +212,14 @@ export class NotificationService {
 
     const mapped = (rows as BackendNotification[]).map((row) => this.mapFromBackend(row));
 
-    const all = StorageService.get<Notification[]>(StorageService.keys.NOTIFICATIONS, []);
-    const localOnly = all.filter(
-      (n) =>
-        n.userId === userId &&
-        !SEED_NOTIFICATION_IDS.has(n.id) &&
-        !/^\d+$/.test(n.id) &&
-        (isRead === undefined || n.isRead === isRead)
-    );
-    const mergedForUser = [...mapped, ...localOnly].sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
-
-    // Update full localStorage cache only when fetching unfiltered notifications
+    // ה-Supabase הוא מקור האמת: לא ממזגים התראות מקומיות, אחרת הפעמון סופר יותר ממה שמוצג (ח׳.7)
     if (isRead === undefined) {
+      const all = StorageService.get<Notification[]>(StorageService.keys.NOTIFICATIONS, []);
       const otherUsers = all.filter((n) => n.userId !== userId && !SEED_NOTIFICATION_IDS.has(n.id));
-      StorageService.set(StorageService.keys.NOTIFICATIONS, [...mergedForUser, ...otherUsers]);
+      StorageService.set(StorageService.keys.NOTIFICATIONS, [...mapped, ...otherUsers]);
     }
 
-    return mergedForUser;
+    return mapped;
   }
 
   static getNotifications(userId: string): Notification[] {

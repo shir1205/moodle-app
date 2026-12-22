@@ -1,5 +1,6 @@
 import os
 import uuid
+from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, field_validator
@@ -55,6 +56,7 @@ class NotificationPreferencesUpdate(BaseModel):
     reminder_email: bool = True
     lecturer_message_in_app: bool = True
     lecturer_message_email: bool = True
+    submission_in_app: bool = True
 
 
 def _default_preferences(user_id: str) -> dict:
@@ -70,6 +72,7 @@ def _default_preferences(user_id: str) -> dict:
         "reminder_email": True,
         "lecturer_message_in_app": True,
         "lecturer_message_email": True,
+        "submission_in_app": True,
     }
 
 
@@ -80,6 +83,20 @@ def get_supabase() -> Client:
     if not url or not key:
         raise ValueError("Supabase credentials not found in environment variables")
     return create_client(url, key)
+
+
+def _in_app_disabled(supabase: Client, user_id: str, column: str) -> bool:
+    try:
+        res = (
+            supabase.table("notification_preferences")
+            .select(column)
+            .eq("user_id", user_id)
+            .execute()
+        )
+        return bool(res.data) and res.data[0].get(column) is False
+    except Exception as e:
+        print(f"Preference lookup failed: {e}")
+        return False
 
 
 @router.get("/")
@@ -171,6 +188,10 @@ async def send_encouragement_notification(
             "is_read": False,
             "link": link,
         }
+        if _in_app_disabled(supabase, payload.student_id, "lecturer_message_in_app"):
+            # הסטודנט כיבה את סוג ההתראה - לא שומרים
+            return {**row, "id": 0, "created_at": datetime.now(timezone.utc).isoformat(), "skipped": True}
+
         response = supabase.table("notifications").insert(row).execute()
         if not response.data:
             raise HTTPException(
@@ -243,6 +264,7 @@ async def update_preferences(
             "reminder_email": payload.reminder_email,
             "lecturer_message_in_app": payload.lecturer_message_in_app,
             "lecturer_message_email": payload.lecturer_message_email,
+            "submission_in_app": payload.submission_in_app,
         }
         response = (
             supabase.table("notification_preferences")
