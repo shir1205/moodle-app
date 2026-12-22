@@ -63,6 +63,19 @@ def delete_assignment(token: str, assignment_id: str) -> None:
     call("DELETE", f"{COURSES}/api/assignments/{assignment_id}", token)
 
 
+def submit_file(token: str, assignment_id: str) -> None:
+    boundary = uuid.uuid4().hex
+    body = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="file"; filename="E2E-answer.txt"\r\n'
+        "Content-Type: text/plain\r\n\r\n"
+        "E2E answer\r\n"
+        f"--{boundary}--\r\n"
+    ).encode()
+    call("POST", f"{COURSES}/api/assignments/{assignment_id}/submit", token, body,
+         f"multipart/form-data; boundary={boundary}")
+
+
 def ui_login(page: Page, role: str) -> None:
     email, password = creds(role)
     page.goto(BASE)
@@ -87,7 +100,23 @@ def test_assignment_notification(page: Page):
 
 # בדיקה 2: ציון חדש מתעדכן בלוח הביצועים
 def test_grade_in_dashboard(page: Page):
-    pytest.skip("TODO")
+    lecturer = token_for("LECTURER")
+    assignment = publish_assignment(lecturer)
+    try:
+        submit_file(token_for("STUDENT"), assignment["id"])
+        data = call("GET", f"{COURSES}/api/assignments/{assignment['id']}/grading-submissions", lecturer)
+        rows = data if isinstance(data, list) else data["submissions"]
+        sub_id = rows[0]["id"]
+        call("PUT", f"{COURSES}/api/submissions/{sub_id}/grade", lecturer,
+             json.dumps({"grade": 87, "feedback": "E2E"}).encode())
+        call("POST", f"{COURSES}/api/submissions/{sub_id}/grade/publish", lecturer)
+
+        ui_login(page, "STUDENT")
+        page.goto(f"{BASE}/dashboard")
+        row = page.get_by_role("row").filter(has_text=assignment["title"])
+        expect(row).to_contain_text("87 / 100", timeout=30_000)
+    finally:
+        delete_assignment(lecturer, assignment["id"])
 
 
 # בדיקה 3: הודעת עידוד מנורות האזהרה מגיעה לסטודנט.
