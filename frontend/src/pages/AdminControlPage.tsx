@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { AuthService } from '../services/authService';
@@ -49,7 +49,26 @@ export const AdminControlPage: React.FC = () => {
   const { currentUser, refreshUsers } = useAuth();
   const { showToast } = useToast();
 
-  const [activeTab, setActiveTab] = useState<'control' | 'users' | 'audit'>('control');
+  // ספרינט 4 (ליקוי 16): הלשונית נקבעת לפי הכתובת, כך שכל קישור בתפריט פותח את הלשונית שלו,
+  // גם אחרי רענון. לחיצה על לשונית מעדכנת את הכתובת.
+  type AdminTab = 'control' | 'users' | 'audit';
+  const location = useLocation();
+  const navigate = useNavigate();
+  const tabFromPath = (path: string): AdminTab =>
+    path.startsWith('/admin/users') ? 'users' : path.startsWith('/admin/audit') ? 'audit' : 'control';
+  const TAB_PATHS: Record<AdminTab, string> = {
+    control: '/admin/control',
+    users: '/admin/users',
+    audit: '/admin/audit',
+  };
+  const activeTab = tabFromPath(location.pathname);
+  const setActiveTab = (tab: AdminTab) => {
+    if (tab !== activeTab) navigate(TAB_PATHS[tab]);
+  };
+
+  // ספרינט 4 (ליקוי 15): אישור לפני מחיקה מהרשימה המאושרת
+  const [pendingDeleteApproved, setPendingDeleteApproved] = useState<{ email: string; name: string } | null>(null);
+  const [deletingApproved, setDeletingApproved] = useState(false);
 
   // System Settings state
   const [settings, setSettings] = useState<SystemSettings>(() =>
@@ -329,12 +348,16 @@ export const AdminControlPage: React.FC = () => {
   };
 
   const handleDeleteApprovedUser = async (email: string) => {
+    setDeletingApproved(true);
     try {
       await deleteApprovedUserFromApi(email);
       setApprovedUsers((prev) => prev.filter((item) => item.email !== email));
       showToast(`${email} הוסר מהרשימה המאושרת`, 'success');
+      setPendingDeleteApproved(null);
     } catch (err: any) {
       showToast(err?.message || 'שגיאה במחיקה מהרשימה המאושרת', 'error');
+    } finally {
+      setDeletingApproved(false);
     }
   };
 
@@ -495,7 +518,7 @@ export const AdminControlPage: React.FC = () => {
           }`}
         >
           <Activity className="w-4 h-4" />
-          <span>בקרת אנליטיקה והתראות (S4-T6)</span>
+          <span>בקרת אנליטיקה והתראות</span>
         </button>
         <button
           onClick={() => setActiveTab('users')}
@@ -709,10 +732,10 @@ export const AdminControlPage: React.FC = () => {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                רשימת משתמשי המערכת
+                1. משתמשים רשומים במערכת
               </h2>
               <p className="text-xs text-slate-500">
-                שינוי תפקיד המשתמש, הקצאת קורסים להוראה/למידה והפעלת אימות דו-שלבי
+                מי שכבר נרשם ויש לו חשבון פעיל. כאן משנים תפקיד ומשייכים לקורסים.
               </p>
             </div>
             <div className="relative w-full sm:w-64">
@@ -848,11 +871,15 @@ export const AdminControlPage: React.FC = () => {
           <div className="pt-6 border-t border-slate-200 dark:border-slate-800 space-y-4">
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                רשימת משתמשים מאושרת והעלאת CSV (Approved Users)
+                2. רשימה מאושרת – מי מורשה להירשם
               </h3>
               <p className="text-xs text-slate-500">
-                ניתן להוסיף/לעדכן משתמש בודד בטופס או לייבא קובץ CSV עם העמודות: email, full_name,
-                role (student / lecturer / admin), course_codes (מופרדים ב-;)
+                רק כתובת שמופיעה כאן יכולה להירשם למערכת, והתפקיד והקורסים נקבעים לפי הרשימה. מי שמופיע כאן
+                עדיין לא בהכרח נרשם. מחיקה מהרשימה חוסמת גם את ההתחברות של משתמש קיים.
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                הוספה: משתמש בודד בטופס, או קובץ CSV עם העמודות email, full_name, role (student / lecturer /
+                admin), course_codes (מופרדים ב-;).
               </p>
             </div>
 
@@ -1024,7 +1051,7 @@ export const AdminControlPage: React.FC = () => {
                       <td className="py-2 px-3 text-end">
                         <button
                           type="button"
-                          onClick={() => handleDeleteApprovedUser(item.email)}
+                          onClick={() => setPendingDeleteApproved({ email: item.email, name: item.full_name || item.email })}
                           className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px]"
                         >
                           מחק
@@ -1361,6 +1388,44 @@ export const AdminControlPage: React.FC = () => {
                 className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold"
               >
                 {savingRole ? 'שומר...' : 'אשר ועדכן'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Confirm delete from approved list (Sprint 4, #15) */}
+      {pendingDeleteApproved && (
+        <Modal
+          isOpen={!!pendingDeleteApproved}
+          onClose={() => !deletingApproved && setPendingDeleteApproved(null)}
+          title="מחיקה מהרשימה המאושרת"
+          maxWidth="sm"
+        >
+          <div className="space-y-4 text-xs">
+            <p className="text-slate-700 dark:text-slate-200">
+              בטוחה שברצונך למחוק את <strong>{pendingDeleteApproved.name}</strong> (
+              <span className="font-mono">{pendingDeleteApproved.email}</span>) מהרשימה המאושרת?
+            </p>
+            <p className="text-slate-500">
+              לאחר המחיקה הכתובת לא תוכל להירשם, ואם יש לה חשבון – היא לא תוכל להתחבר.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteApproved(null)}
+                disabled={deletingApproved}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 font-bold"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteApprovedUser(pendingDeleteApproved.email)}
+                disabled={deletingApproved}
+                className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold disabled:opacity-60"
+              >
+                {deletingApproved ? 'מוחק...' : 'כן, למחוק'}
               </button>
             </div>
           </div>
