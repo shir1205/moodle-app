@@ -114,7 +114,7 @@ def test_cannot_unpublish_assignment(client, monkeypatch):
 
 def test_duplicate_unit_is_rejected(client, monkeypatch):
     use_db(monkeypatch, {"courses": [COURSE]})
-    main.supabase.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value.data = [
+    main.supabase.table.return_value.select.return_value.eq.return_value.execute.return_value.data = [
         {"id": "unit-1", "title": "שבוע 1 - בדיקה"}
     ]
     r = client.post("/api/units", headers=headers("lecturer", "lec-1"),

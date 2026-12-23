@@ -7,7 +7,6 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { CourseService } from '../services/courseService';
-import { AnalyticsService } from '../services/analyticsService';
 import { CourseCard } from '../components/common/CourseCard';
 import { EmptyState } from '../components/common/EmptyState';
 import { ROLES } from '../config/constants';
@@ -62,17 +61,6 @@ export const CoursesPage: React.FC = () => {
     const matchesDept = selectedDept === 'all' || c.department === selectedDept;
     return matchesSearch && matchesDept;
   });
-
-  // Calculate student course progress if student
-  const getProgress = (courseId: string) => {
-    if (role !== ROLES.STUDENT || !currentUser) return undefined;
-    try {
-      const p = AnalyticsService.getStudentCourseProgress(currentUser.id, courseId);
-      return p?.completionRatePercent;
-    } catch {
-      return undefined;
-    }
-  };
 
   const departments = [
     'all',
@@ -160,7 +148,7 @@ export const CoursesPage: React.FC = () => {
             <CourseCard
               key={course.id}
               course={course}
-              progressPercent={getProgress(course.id)}
+              progressPercent={course.progressPercent}
               userRole={role || ROLES.STUDENT}
             />
           ))}

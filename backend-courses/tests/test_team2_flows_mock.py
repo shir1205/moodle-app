@@ -275,7 +275,7 @@ def test_submit_after_deadline_is_blocked(client, db):
 
 
 # ---------------------------------------------------------------- grading
-def test_grading_flow_draft_publish_and_student_view(client):
+def test_grading_flow_draft_publish_and_student_view(client, db):
     pub_id = client.post("/api/assignments", json=new_assignment("published"), headers=LECTURER()).json()["id"]
     files = {"file": ("solution.py", b"print(1)", "text/x-python")}
     submission_id = client.post(f"/api/assignments/{pub_id}/submit", files=files, headers=STUDENT()).json()["id"]
@@ -287,6 +287,10 @@ def test_grading_flow_draft_publish_and_student_view(client):
     assert row["submission_grades"] is None
 
     grade_url = f"/api/submissions/{submission_id}/grade"
+    # ליקוי 6: כל עוד תיבת ההגשה פתוחה אי אפשר לתת ציון
+    early = client.put(grade_url, json={"grade": 90, "feedback": ""}, headers=LECTURER())
+    assert early.status_code == 409
+    next(a for a in db.tables["assignments"] if a["id"] == pub_id)["due_date"] = past()
     assert client.put(grade_url, json={"grade": 101, "feedback": ""}, headers=LECTURER()).status_code == 400
     assert client.put(grade_url, json={"grade": 90, "feedback": "יפה"}, headers=STUDENT()).status_code == 403
     assert client.put(grade_url, json={"grade": 90, "feedback": "יפה"}, headers=LECTURER()).status_code == 200
@@ -306,3 +310,31 @@ def test_grading_flow_draft_publish_and_student_view(client):
     mine_list = client.get(f"/api/courses/{COURSE_ID}/assignments", headers=STUDENT()).json()
     item = next(a for a in mine_list if a["id"] == pub_id)
     assert item["my_submission"]["id"] == submission_id and item["my_grade"] == 90
+
+
+# ---------------------------------------------------------------- ליקויי ספרינט 4
+def test_course_list_has_real_counters_and_progress(client, db):
+    db.tables["learning_units"] = [{"id": "unit-1", "course_id": COURSE_ID}]
+    db.tables["course_materials"] = [{"id": "m1", "course_id": COURSE_ID}, {"id": "m2", "course_id": COURSE_ID}]
+    client.post("/api/assignments", json=new_assignment("published"), headers=LECTURER())
+    course = client.get("/api/courses", headers=STUDENT()).json()[0]
+    assert (course["units_count"], course["materials_count"], course["progress_percent"]) == (1, 2, 0)
+
+
+def test_download_link_only_for_owner_and_lecturer(client, db):
+    db.tables["submissions"] = [{"id": "s1", "assignment_id": "a1", "student_id": STUDENT_ID, "file_name": "x.py",
+                                 "file_url": "https://x/storage/v1/object/public/submissions/a1/u/f.py"}]
+    db.tables["assignments"] = [{"id": "a1", "course_id": COURSE_ID}]
+    db.storage.from_.return_value.create_signed_url.return_value = {"signedURL": "https://signed"}
+    url = "/api/submissions/s1/download"
+    assert client.get(url, headers=STUDENT()).json() == {"url": "https://signed", "file_name": "x.py"}
+    assert client.get(url, headers=LECTURER()).status_code == 200
+    assert client.get(url, headers=headers("student", OTHER_STUDENT_ID)).status_code == 403
+    db.storage.from_.return_value.create_signed_url.assert_called_with("a1/u/f.py", 60)
+
+
+def test_my_submissions_include_assignment_and_course(client, db):
+    db.tables["submissions"] = [{"id": "s1", "assignment_id": "a1", "student_id": STUDENT_ID, "file_name": "x.py"}]
+    db.tables["assignments"] = [{"id": "a1", "course_id": COURSE_ID, "title": "מטלה 1"}]
+    row = client.get("/api/me/submissions", headers=STUDENT()).json()[0]
+    assert (row["assignment_title"], row["course_id"], row["course_title"]) == ("מטלה 1", COURSE_ID, "מבני נתונים")

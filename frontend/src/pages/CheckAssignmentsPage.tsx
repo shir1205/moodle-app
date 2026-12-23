@@ -10,7 +10,7 @@ import { CourseService } from '../services/courseService';
 import { AssignmentService } from '../services/assignmentService';
 import { Assignment, Course, Submission, RubricCriterion } from '../types';
 import { fetchCourseStudents } from '../services/coursesApi';
-import { downloadFile } from '../services/downloadFile';
+import { downloadSubmission } from '../services/coursesApi';
 import { Modal } from '../components/common/Modal';
 import {
   FileCheck,
@@ -159,6 +159,10 @@ export const CheckAssignmentsPage: React.FC = () => {
   const [isGrading, setIsGrading] = useState(false);
 
   const activeAssignment = assignments.find((a) => a.id === selectedAssignmentId);
+  // ליקוי 6: אין ציון כל עוד תיבת ההגשה פתוחה (גם השרת דוחה)
+  const isWindowOpen = Boolean(
+    activeAssignment && AssignmentService.isSubmissionWindowOpen(activeAssignment.dueDate)
+  );
 
   useEffect(() => {
     let active = true;
@@ -458,6 +462,11 @@ export const CheckAssignmentsPage: React.FC = () => {
             <div className="text-xs text-slate-400 mt-0.5">
               ציון מרבי: {activeAssignment ? activeAssignment.maxGrade : 100} נקודות · מועד אחרון:{' '}
               {activeAssignment && new Date(activeAssignment.dueDate).toLocaleString('he-IL')}
+              {isWindowOpen && (
+                <span className="block font-bold text-amber-700">
+                  אפשר לתת ציון רק אחרי מועד ההגשה – תיבת ההגשה עדיין פתוחה.
+                </span>
+              )}
             </div>
           </div>
 
@@ -537,7 +546,7 @@ export const CheckAssignmentsPage: React.FC = () => {
                       <td className="py-3 px-3">
                         <button
                           onClick={() =>
-                            downloadFile(sub.fileUrl, sub.fileName).catch((err) =>
+                            downloadSubmission(sub.id).catch((err) =>
                               showToast(err?.message || 'ההורדה נכשלה', 'error')
                             )
                           }
@@ -574,7 +583,7 @@ export const CheckAssignmentsPage: React.FC = () => {
                                 : 'text-rose-600 dark:text-rose-400 font-extrabold'
                             }
                           >
-                            {sub.grade} / {activeAssignment?.maxGrade || 100}
+                            <bdi dir="ltr">{sub.grade} / {activeAssignment?.maxGrade || 100}</bdi>
                           </span>
                         ) : (
                           <span className="text-slate-400 font-normal">טרם הוזן</span>
@@ -584,8 +593,10 @@ export const CheckAssignmentsPage: React.FC = () => {
                       {/* 8. Action Button: "בדוק הגשה" or "ערוך ציון ומשוב" */}
                       <td className="py-3 px-3 text-end">
                         <button
+                          disabled={isWindowOpen}
+                          title={isWindowOpen ? 'אפשר לתת ציון רק אחרי מועד ההגשה' : undefined}
                           onClick={() => handleOpenGrading(sub)}
-                          className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 ms-auto shadow-xs ${
+                          className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 ms-auto shadow-xs disabled:opacity-50 disabled:cursor-not-allowed ${
                             isGraded
                               ? 'border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
                               : 'bg-teal-600 hover:bg-teal-700 text-white shadow-teal-600/20'
@@ -623,7 +634,7 @@ export const CheckAssignmentsPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() =>
-                      downloadFile(gradingSub.fileUrl, gradingSub.fileName).catch((err) =>
+                      downloadSubmission(gradingSub.id).catch((err) =>
                         showToast(err?.message || 'ההורדה נכשלה', 'error')
                       )
                     }

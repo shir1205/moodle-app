@@ -1,4 +1,5 @@
 import { authFetch } from "./apiClient";
+import { downloadFile } from "./downloadFile";
 
 // @ts-ignore
 const API_BASE = (import.meta as any).env?.VITE_COURSES_API_URL || 'http://localhost:8002';
@@ -144,6 +145,12 @@ export interface MySubmission {
   assignment_id: string | null;
   file_name: string;
   submitted_at: string | null;
+  assignment_title?: string | null;
+  course_id?: string | null;
+  course_code?: string | null;
+  course_title?: string | null;
+  grade?: number | null;
+  feedback?: string | null;
 }
 
 export async function fetchMySubmissions(
@@ -166,6 +173,7 @@ export interface GradingSubmissionsResponse {
     course_id: string;
     title: string;
     max_grade: number;
+    due_date?: string;
   };
   submissions: {
     id: string;
@@ -238,6 +246,9 @@ export interface RealCourse {
   description?: string;
   department?: string;
   lecturer_name?: string;
+  units_count?: number;
+  materials_count?: number;
+  progress_percent?: number;
 }
 
 export async function fetchMyCourses(signal?: AbortSignal): Promise<RealCourse[]> {
@@ -373,4 +384,13 @@ export interface UserCourseAssignments {
 export async function fetchUserCourseAssignments(userId: string): Promise<UserCourseAssignments> {
   const res = await authFetch(`${API_BASE}/api/users/${encodeURIComponent(userId)}/courses`);
   return handleResponse<UserCourseAssignments>(res);
+}
+
+/** ליקוי 5: קישור חתום וזמני להגשה (השרת בודק הרשאה) והורדה בשם המקורי. */
+export async function downloadSubmission(submissionId: string): Promise<void> {
+  const res = await authFetch(
+    `${API_BASE}/api/submissions/${encodeURIComponent(submissionId)}/download`
+  );
+  const link = await handleResponse<{ url: string; file_name: string }>(res);
+  await downloadFile(link.url, link.file_name);
 }
