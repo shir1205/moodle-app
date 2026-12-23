@@ -95,8 +95,11 @@ def main():
         f"{API}/api/assignments", lecturer,
         {"course_id": COURSE, "unit_id": unit["id"], "title": ASSIGNMENT_TITLE,
          "instructions": "ממשו מחסנית עם push ו-pop.", "max_grade": 100, "status": "published",
+         "allowed_formats": [".py"],
          "due_date": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()},
     )
+    call("PATCH", f"{API}/api/assignments/{assignment['id']}", lecturer,
+         json.dumps({"allowed_formats": [".py"]}).encode())
     post_file(f"{API}/api/assignments/{assignment['id']}/submit", student, "stack.py", SOLUTION)
     print("קורס הדמו מוכן:", COURSE)
 

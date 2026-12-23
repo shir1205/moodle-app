@@ -177,6 +177,7 @@ export const CreateAssignmentPage: React.FC = () => {
           instructions,
           dueDate: fullDueIso,
           maxGrade,
+          allowedFormats,
           // מטלה בטיוטה שנשמרת עם "פרסם" מתפרסמת (ומפעילה התראה לסטודנטים)
           publish: status === 'published' && existingAssignment?.status === 'draft',
         });

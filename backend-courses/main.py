@@ -888,7 +888,16 @@ def delete_course_material(
 # =====================================================================
 # Stories 22 & 25: Draft Assignments & Active Fetch (Tasks 113, 115)
 # =====================================================================
+def _normalize_formats(formats: list) -> list:
+    """סיומות בפורמט אחיד (‎.pdf), בלי כפילויות, ורק מתוך מה שהשרת מקבל."""
+    clean = list(dict.fromkeys("." + str(f).strip().lower().lstrip(".") for f in formats))
+    if not clean or any(f[1:].upper() not in ALLOWED_SUBMISSION_EXTENSIONS for f in clean):
+        raise HTTPException(status_code=400, detail="יש לבחור לפחות סוג קובץ אחד מתוך הסוגים הנתמכים.")
+    return clean
+
+
 class AssignmentCreate(BaseModel):
+    allowed_formats: list[str] = Field(default_factory=lambda: [".pdf", ".zip"])
     course_id: str
     unit_id: Optional[str] = None
     title: str = Field(..., min_length=3)
@@ -929,6 +938,7 @@ def create_assignment(
         )
 
     payload = assignment.model_dump()
+    payload["allowed_formats"] = _normalize_formats(assignment.allowed_formats)
     payload["id"] = f"assign-{uuid.uuid4().hex[:8]}"
     payload["status"] = normalized_status
     payload["due_date"] = due_utc.isoformat()
@@ -1097,6 +1107,7 @@ class AssignmentUpdate(BaseModel):
     due_date: Optional[datetime] = None
     max_grade: Optional[int] = Field(default=None, ge=1)
     status: Optional[str] = None
+    allowed_formats: Optional[list[str]] = None
 
 
 @app.patch("/api/assignments/{assignment_id}")
@@ -1115,6 +1126,8 @@ def update_assignment(
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
     if "title" in changes:
         changes["title"] = changes["title"].strip()
+    if "allowed_formats" in changes:
+        changes["allowed_formats"] = _normalize_formats(changes["allowed_formats"])
 
     becoming_published = False
     if "status" in changes:
@@ -1203,7 +1216,7 @@ def submit_or_replace_solution(
     deadline_check_started = time.perf_counter()
     assign_res = (
         supabase.table("assignments")
-        .select("status, due_date, course_id")
+        .select("status, due_date, course_id, allowed_formats")
         .eq("id", assignment_id)
         .execute()
     )
@@ -1239,6 +1252,12 @@ def submit_or_replace_solution(
         raise HTTPException(
             status_code=400,
             detail=f"סוג קובץ לא מורשה להגשה: {ext}",
+        )
+    allowed = assignment.get("allowed_formats")
+    if allowed and f".{ext.lower()}" not in [f.lower() for f in allowed]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"במטלה זו אפשר להגיש רק: {', '.join(allowed)}",
         )
 
     if submissions_db is None:
