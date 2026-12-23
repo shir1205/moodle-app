@@ -18,11 +18,10 @@ export const CourseCard: React.FC<CourseCardProps> = ({ course, progressPercent,
   const [imageError, setImageError] = useState(false);
 
   // Compute counts
-  const unitsCount = course.units.length;
-  let materialsCount = 0;
-  course.units.forEach((u) => {
-    materialsCount += u.materials.length;
-  });
+  // ברשימת הקורסים המונים מגיעים מהשרת (ליקוי 3)
+  const unitsCount = course.unitsCount ?? course.units.length;
+  const materialsCount =
+    course.materialsCount ?? course.units.reduce((sum, u) => sum + u.materials.length, 0);
 
   return (
     <Link

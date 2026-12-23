@@ -9,7 +9,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { CourseService } from '../services/courseService';
 import { AssignmentService } from '../services/assignmentService';
-import { downloadFile } from '../services/downloadFile';
+import { downloadSubmission } from '../services/coursesApi';
 import { CountdownTimer } from '../components/common/CountdownTimer';
 import { Modal } from '../components/common/Modal';
 import { ROLES, ACADEMIC_THRESHOLDS } from '../config/constants';
@@ -183,13 +183,12 @@ export const AssignmentDetailPage: React.FC = () => {
     }
 
     setIsSubmitting(false);
-    await loadAll();
     setSelectedFile(null);
     showToast('המטלה הוגשה בהצלחה!', 'success');
-
     try {
       confetti({ particleCount: 50, spread: 60, origin: { y: 0.7 } });
     } catch {}
+    await loadAll();
   };
 
   const handleGradeSubmit = async (e: React.FormEvent) => {
@@ -331,7 +330,7 @@ export const AssignmentDetailPage: React.FC = () => {
                   ציון שנקבע על ידי צוות ההוראה:
                 </span>
                 <span className="text-xl font-extrabold text-indigo-600 dark:text-indigo-400">
-                  {studentSubmission.grade} / {assignment.maxGrade}
+                  <bdi dir="ltr">{studentSubmission.grade} / {assignment.maxGrade}</bdi>
                 </span>
               </div>
               {studentSubmission.feedback && (
@@ -352,7 +351,7 @@ export const AssignmentDetailPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() =>
-                        downloadFile(studentSubmission.fileUrl, studentSubmission.fileName).catch((err) =>
+                        downloadSubmission(studentSubmission.id).catch((err) =>
                           showToast(err?.message || 'ההורדה נכשלה', 'error')
                         )
                       }
@@ -478,6 +477,11 @@ export const AssignmentDetailPage: React.FC = () => {
                 <Award className="w-4 h-4 text-teal-600" />
                 <span>בדיקת הגשות מטלה ({submissions.length} סטודנטים הגישו)</span>
               </h2>
+              {isSubmissionWindowOpen && (
+                <p className="text-xs font-bold text-amber-700 mt-1">
+                  אפשר לתת ציון רק אחרי מועד ההגשה – תיבת ההגשה עדיין פתוחה.
+                </p>
+              )}
               <p className="text-xs text-slate-500 mt-0.5">
                 הורדת פתרונות, הזנת ציון, כתיבת משוב ושליחת התראה אוטומטית לסטודנט עם פרסום הציון
               </p>
@@ -512,7 +516,7 @@ export const AssignmentDetailPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() =>
-                            downloadFile(sub.fileUrl, sub.fileName).catch((err) =>
+                            downloadSubmission(sub.id).catch((err) =>
                               showToast(err?.message || 'ההורדה נכשלה', 'error')
                             )
                           }
@@ -527,7 +531,7 @@ export const AssignmentDetailPage: React.FC = () => {
                       <td className="py-3 px-3 font-bold tabular-nums">
                         {sub.grade !== undefined ? (
                           <span className={sub.grade >= 60 ? 'text-emerald-600' : 'text-rose-600'}>
-                            {sub.grade} / {assignment.maxGrade}
+                            <bdi dir="ltr">{sub.grade} / {assignment.maxGrade}</bdi>
                           </span>
                         ) : (
                           <span className="text-slate-400">טרם נבדק</span>
@@ -547,22 +551,26 @@ export const AssignmentDetailPage: React.FC = () => {
                       <td className="py-3 px-3 text-end">
                         <div className="flex items-center justify-end gap-2">
                           <button
-                            onClick={() => {
-                              showToast(`הורדת הקובץ ${sub.fileName} החלה`, 'info');
-                            }}
+                            onClick={() =>
+                              downloadSubmission(sub.id).catch((err) =>
+                                showToast(err?.message || 'ההורדה נכשלה', 'error')
+                              )
+                            }
                             className="p-1 text-slate-400 hover:text-indigo-600"
                             title="הורד קובץ הגשה"
                           >
                             <Download className="w-4 h-4" />
                           </button>
                           <button
+                            disabled={isSubmissionWindowOpen}
+                            title={isSubmissionWindowOpen ? 'אפשר לתת ציון רק אחרי מועד ההגשה' : undefined}
                             onClick={() => {
                               setGradingSubmission(sub);
                               setInputGrade(sub.grade ?? 90);
                               setInputFeedback(sub.feedback || '');
                               setGradingError('');
                             }}
-                            className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold transition-colors"
+                            className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             {sub.grade !== undefined ? 'ערוך ציון' : 'הזן ציון'}
                           </button>

@@ -46,6 +46,9 @@ function mapRealCourseToCourse(raw: RealCourse): Course {
     enrolledStudentIds: [],
     units: [],
     createdAt: new Date().toISOString(),
+    unitsCount: raw.units_count,
+    materialsCount: raw.materials_count,
+    progressPercent: raw.progress_percent,
   };
 }
 
@@ -93,17 +96,18 @@ export class CourseService {
     opts: { includeStudents?: boolean } = {},
     signal?: AbortSignal
   ): Promise<Course | undefined> {
-    const courses = await fetchMyCourses(signal);
-    const raw = courses.find((c) => c.id === courseId);
-    if (!raw) return undefined;
-
-    const [units, materials, students] = await Promise.all([
-      fetchUnits(courseId),
-      fetchMaterials(courseId),
+    // במקביל ולא בזו אחר זו (ליקוי 2)
+    const [courses, units, materials, students] = await Promise.all([
+      fetchMyCourses(signal),
+      fetchUnits(courseId).catch(() => null),
+      fetchMaterials(courseId).catch(() => null),
       opts.includeStudents
         ? fetchCourseStudents(courseId, signal).catch(() => [])
         : Promise.resolve([]),
     ]);
+    const raw = courses.find((c) => c.id === courseId);
+    if (!raw) return undefined;
+    if (!units || !materials) throw new Error('לא ניתן לטעון את תוכן הקורס מהשרת.');
 
     const course = mapRealCourseToCourse(raw);
     course.enrolledStudentIds = students.map((s) => s.id);

@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import time
 import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -42,7 +43,7 @@ def token_for(role: str) -> str:
     return call("POST", f"{CORE}/login", data=body)["access_token"]
 
 
-def publish_assignment(token: str) -> dict:
+def publish_assignment(token: str, due_in: timedelta = timedelta(days=2)) -> dict:
     course_id = env("E2E_COURSE_ID")
     unit_id = os.getenv("E2E_UNIT_ID")
     if not unit_id:
@@ -53,7 +54,7 @@ def publish_assignment(token: str) -> dict:
         "unit_id": unit_id,
         "title": f"E2E-{uuid.uuid4().hex[:6]}",
         "instructions": "E2E",
-        "due_date": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat(),
+        "due_date": (datetime.now(timezone.utc) + due_in).isoformat(),
         "max_grade": 100,
         "status": "published",
     }
@@ -101,9 +102,11 @@ def test_assignment_notification(page: Page):
 # בדיקה 2: ציון חדש מתעדכן בלוח הביצועים
 def test_grade_in_dashboard(page: Page):
     lecturer = token_for("LECTURER")
-    assignment = publish_assignment(lecturer)
+    # אפשר לתת ציון רק אחרי מועד ההגשה (ליקוי 6)
+    assignment = publish_assignment(lecturer, timedelta(seconds=25))
     try:
         submit_file(token_for("STUDENT"), assignment["id"])
+        time.sleep(28)
         data = call("GET", f"{COURSES}/api/assignments/{assignment['id']}/grading-submissions", lecturer)
         rows = data if isinstance(data, list) else data["submissions"]
         sub_id = rows[0]["id"]

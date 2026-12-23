@@ -323,6 +323,45 @@ def _set_course_lecturer(db: Client, course_id: str, new_id: str, old_id: Option
         logger.warning("Could not write course_lecturers for %s: %s", course_id, exc)
 
 
+def _with_course_stats(db: Client, courses: list, role: str, uid: str) -> list:
+    """ליקוי 3: מוסיף לכל קורס מונים אמיתיים (יחידות, חומרים, ולסטודנט גם התקדמות)."""
+    ids = [c["id"] for c in courses]
+    if not ids:
+        return courses
+
+    def rows(table: str, columns: str) -> list:
+        return db.table(table).select(columns).in_("course_id", ids).execute().data or []
+
+    try:
+        units = rows("learning_units", "id, course_id")
+        materials = rows("course_materials", "id, course_id")
+        published, submitted = [], set()
+        if role == "student":
+            published = [a for a in rows("assignments", "id, course_id, status") if a.get("status") == "published"]
+            if published:
+                subs = (
+                    db.table("submissions")
+                    .select("assignment_id")
+                    .eq("student_id", uid)
+                    .in_("assignment_id", [a["id"] for a in published])
+                    .execute()
+                )
+                submitted = {s["assignment_id"] for s in (subs.data or [])}
+    except Exception as exc:
+        logger.warning("Could not compute course stats: %s", exc)
+        return courses
+
+    for course in courses:
+        cid = course["id"]
+        course["units_count"] = sum(1 for u in units if u.get("course_id") == cid)
+        course["materials_count"] = sum(1 for x in materials if x.get("course_id") == cid)
+        if role == "student":
+            own = [a for a in published if a.get("course_id") == cid]
+            done = sum(1 for a in own if a["id"] in submitted)
+            course["progress_percent"] = round(100 * done / len(own)) if own else 0
+    return courses
+
+
 @app.get("/api/courses")
 def list_courses(user: dict = Depends(get_authenticated_user)):
     db = _get_courses_db()
@@ -332,7 +371,7 @@ def list_courses(user: dict = Depends(get_authenticated_user)):
     try:
         if role == "admin":
             res = db.table("courses").select("*").order("created_at", desc=False).execute()
-            return _with_lecturer_names(db, res.data or [])
+            return _with_course_stats(db, _with_lecturer_names(db, res.data or []), role, uid)
 
         _auto_enroll_from_approved_users(db, user)
 
@@ -350,7 +389,7 @@ def list_courses(user: dict = Depends(get_authenticated_user)):
             if not ids:
                 return []
             res = db.table("courses").select("*").in_("id", list(ids)).execute()
-            return _with_lecturer_names(db, res.data or [])
+            return _with_course_stats(db, _with_lecturer_names(db, res.data or []), role, uid)
 
         enr_res = (
             db.table("enrollments")
@@ -364,7 +403,7 @@ def list_courses(user: dict = Depends(get_authenticated_user)):
             return []
 
         courses_res = db.table("courses").select("*").in_("id", course_ids).execute()
-        return _with_lecturer_names(db, courses_res.data or [])
+        return _with_course_stats(db, _with_lecturer_names(db, courses_res.data or []), role, uid)
     except HTTPException:
         raise
     except Exception as exc:
@@ -634,23 +673,22 @@ def create_learning_unit(
     ensure_db()
     ensure_course_management_access(unit.course_id, user)
 
-    # מניעת כפילות: אותה יחידה (אותו שבוע ואותה כותרת) לא נוצרת פעמיים בגלל לחיצות חוזרות
+    # ליקוי 4: כותרת יחידה היא ייחודית בתוך הקורס (בכל שבוע)
     try:
-        same_week = (
+        existing_units = (
             supabase.table("learning_units")
             .select("id, title")
             .eq("course_id", unit.course_id)
-            .eq("order_index", unit.order_index)
             .execute()
             .data
         )
-        if isinstance(same_week, list) and any(
+        if isinstance(existing_units, list) and any(
             str(u.get("title", "")).strip().lower() == unit.title.strip().lower()
-            for u in same_week
+            for u in existing_units
         ):
             raise HTTPException(
                 status_code=409,
-                detail="יחידת לימוד בשם הזה ובאותו שבוע כבר קיימת בקורס.",
+                detail="יחידת לימוד בשם הזה כבר קיימת בקורס.",
             )
     except HTTPException:
         raise
@@ -863,6 +901,7 @@ class AssignmentCreate(BaseModel):
 @app.post("/api/assignments", status_code=201)
 def create_assignment(
     assignment: AssignmentCreate,
+    background_tasks: BackgroundTasks,
     user: dict = Depends(require_roles("lecturer", "admin")),
     authorization: Optional[str] = Header(default=None),
 ):
@@ -902,7 +941,8 @@ def create_assignment(
 
     created = res.data[0]
     if normalized_status == "published":
-        trigger_assignment_published_notifications(
+        background_tasks.add_task(
+            trigger_assignment_published_notifications,
             course_id=created.get("course_id", payload["course_id"]),
             assignment_id=created.get("id", payload["id"]),
             assignment_title=created.get("title", payload["title"]),
@@ -915,6 +955,7 @@ def create_assignment(
 @app.patch("/api/assignments/{assignment_id}/publish")
 def publish_draft_assignment(
     assignment_id: str,
+    background_tasks: BackgroundTasks,
     user: dict = Depends(require_roles("lecturer", "admin")),
     authorization: Optional[str] = Header(default=None),
 ):
@@ -944,7 +985,8 @@ def publish_draft_assignment(
         .execute()
     )
     published = res.data[0]
-    trigger_assignment_published_notifications(
+    background_tasks.add_task(
+        trigger_assignment_published_notifications,
         course_id=published.get("course_id", existing.data[0].get("course_id", "")),
         assignment_id=published.get("id", assignment_id),
         assignment_title=published.get("title", existing.data[0].get("title", "")),
@@ -1061,6 +1103,7 @@ class AssignmentUpdate(BaseModel):
 def update_assignment(
     assignment_id: str,
     body: AssignmentUpdate,
+    background_tasks: BackgroundTasks,
     user: dict = Depends(require_roles("lecturer", "admin")),
     authorization: Optional[str] = Header(default=None),
 ):
@@ -1093,13 +1136,27 @@ def update_assignment(
             detail="לא ניתן לפרסם מטלה שתאריך ההגשה שלה כבר עבר.",
         )
 
+    # ליקוי 6: אם כבר פורסם ציון, לא פותחים מחדש את חלון ההגשה
+    if "due_date" in changes and effective_due > datetime.now(timezone.utc) >= _parse_iso(existing["due_date"]):
+        subs = db.table("submissions").select("id").eq("assignment_id", assignment_id).execute().data or []
+        if subs and (
+            db.table("submission_grades")
+            .select("submission_id")
+            .in_("submission_id", [s["id"] for s in subs])
+            .not_.is_("published_at", "null")
+            .execute()
+            .data
+        ):
+            raise HTTPException(status_code=409, detail="לא ניתן להאריך את מועד ההגשה אחרי שפורסמו ציונים.")
+
     if not changes:
         return existing
 
     res = db.table("assignments").update(changes).eq("id", assignment_id).execute()
     updated = res.data[0] if res.data else {**existing, **changes}
     if becoming_published:
-        trigger_assignment_published_notifications(
+        background_tasks.add_task(
+            trigger_assignment_published_notifications,
             course_id=updated.get("course_id", existing["course_id"]),
             assignment_id=updated.get("id", assignment_id),
             assignment_title=updated.get("title", existing.get("title", "")),
@@ -1136,7 +1193,7 @@ def delete_assignment(
 # Story 26: Submit & Replace Solution Before Deadline (Task 118)
 # =====================================================================
 @app.post("/api/assignments/{assignment_id}/submit", status_code=201)
-async def submit_or_replace_solution(
+def submit_or_replace_solution(
     assignment_id: str,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
@@ -1190,14 +1247,15 @@ async def submit_or_replace_solution(
             detail="שמירת הגשות אינה זמינה כרגע.",
         )
 
-    content = await file.read()
+    content = file.file.read()
     storage_path = f"{assignment_id}/{user['user_id']}/{uuid.uuid4().hex}.{ext.lower()}"
-    supabase.storage.from_("submissions").upload(
+    submissions_db.storage.from_("submissions").upload(
         path=storage_path,
         file=content,
         file_options={"content-type": file.content_type or "application/octet-stream"},
     )
-    public_url = supabase.storage.from_("submissions").get_public_url(storage_path)
+    # נשמר כנתיב מזהה בלבד; ההורדה עצמה דרך קישור חתום (ליקוי 5)
+    public_url = submissions_db.storage.from_("submissions").get_public_url(storage_path)
 
     res = submissions_db.rpc(
         "save_assignment_submission",
@@ -1232,7 +1290,7 @@ def require_grading_access(
 
     assignment = (
         submissions_db.table("assignments")
-        .select("course_id, max_grade")
+        .select("course_id, max_grade, due_date")
         .eq("id", submission.data[0]["assignment_id"])
         .limit(1)
         .execute()
@@ -1251,6 +1309,16 @@ def require_grading_access(
     return assignment_info
 
 
+def _ensure_submission_window_closed(assignment_info: dict) -> None:
+    """ליקוי 6 (מקרה ב): אין ציון כל עוד תיבת ההגשה פתוחה."""
+    due = assignment_info.get("due_date")
+    if due and datetime.now(timezone.utc) <= _parse_iso(due):
+        raise HTTPException(
+            status_code=409,
+            detail="לא ניתן לתת ציון לפני מועד ההגשה. תיבת ההגשה עדיין פתוחה.",
+        )
+
+
 class GradeDraft(BaseModel):
     grade: float = Field(ge=0, allow_inf_nan=False)
     feedback: str = ""
@@ -1262,6 +1330,7 @@ def save_grade_draft(
     body: GradeDraft,
     assignment_info: dict = Depends(require_grading_access),
 ):
+    _ensure_submission_window_closed(assignment_info)
     if body.grade > assignment_info["max_grade"]:
         raise HTTPException(
             status_code=400,
@@ -1300,6 +1369,7 @@ def publish_submission_grade(
     background_tasks: BackgroundTasks,
     assignment_info: dict = Depends(require_grading_access),
 ):
+    _ensure_submission_window_closed(assignment_info)
     result = (
         submissions_db.table("submission_grades")
         .update({"published_at": datetime.now(timezone.utc).isoformat()})
@@ -1328,7 +1398,7 @@ def get_grading_submissions(
 
     assignment = (
         submissions_db.table("assignments")
-        .select("course_id, title, max_grade")
+        .select("course_id, title, max_grade, due_date")
         .eq("id", assignment_id)
         .limit(1)
         .execute()
@@ -1376,7 +1446,95 @@ def get_my_submissions(user: dict = Depends(get_authenticated_user)):
         .order("submitted_at", desc=True, nullsfirst=False)
         .execute()
     )
-    return result.data
+    return _describe_submissions(submissions_db, result.data or [])
+
+
+def _describe_submissions(db: Client, rows: list) -> list:
+    """ליקוי 8: שם המטלה, הקורס והציון שפורסם, בקריאה אחת (במקום 2 קריאות לכל הגשה)."""
+    assignment_ids = list({r["assignment_id"] for r in rows if r.get("assignment_id")})
+    if not assignment_ids:
+        return rows
+    assignments = {
+        a["id"]: a
+        for a in db.table("assignments").select("id, title, course_id").in_("id", assignment_ids).execute().data or []
+    }
+    course_ids = list({a.get("course_id") for a in assignments.values() if a.get("course_id")})
+    courses = {}
+    if course_ids:
+        courses = {
+            c["id"]: c
+            for c in db.table("courses").select("id, code, title").in_("id", course_ids).execute().data or []
+        }
+    grades = {
+        g["submission_id"]: g
+        for g in (
+            db.table("submission_grades")
+            .select("submission_id, grade, feedback, published_at")
+            .in_("submission_id", [r["id"] for r in rows])
+            .not_.is_("published_at", "null")
+            .execute()
+            .data
+            or []
+        )
+    }
+    for row in rows:
+        assignment = assignments.get(row.get("assignment_id"), {})
+        course = courses.get(assignment.get("course_id"), {})
+        grade = grades.get(row["id"], {})
+        row["assignment_title"] = assignment.get("title")
+        row["course_id"] = assignment.get("course_id")
+        row["course_code"] = course.get("code")
+        row["course_title"] = course.get("title")
+        row["grade"] = grade.get("grade")
+        row["feedback"] = grade.get("feedback")
+    return rows
+
+
+SIGNED_URL_SECONDS = 60
+
+
+@app.get("/api/submissions/{submission_id}/download")
+def get_submission_download_link(
+    submission_id: str,
+    user: dict = Depends(require_roles("student", "lecturer", "admin")),
+):
+    """ליקוי 5: קישור חתום וזמני. סטודנט רק להגשה שלו, מרצה רק בקורסים שלו."""
+    if submissions_db is None:
+        raise HTTPException(status_code=503, detail="הורדת הגשות אינה זמינה כרגע.")
+
+    found = (
+        submissions_db.table("submissions")
+        .select("assignment_id, student_id, file_name, file_url")
+        .eq("id", submission_id)
+        .limit(1)
+        .execute()
+    )
+    if not found.data:
+        raise HTTPException(status_code=404, detail="ההגשה לא נמצאה.")
+    submission = found.data[0]
+
+    if _user_role(user) == "student":
+        if submission["student_id"] != _user_id(user):
+            raise HTTPException(status_code=403, detail="אין הרשאה להוריד הגשה של סטודנט אחר.")
+    else:
+        assignment = _get_assignment_or_404(submissions_db, submission["assignment_id"])
+        _verify_course_access(submissions_db, assignment["course_id"], user)
+
+    marker = "/submissions/"
+    file_url = submission.get("file_url") or ""
+    if marker not in file_url:
+        raise HTTPException(status_code=404, detail="הקובץ של ההגשה לא נמצא באחסון.")
+    path = file_url.split(marker, 1)[1].split("?", 1)[0]
+
+    try:
+        signed = submissions_db.storage.from_("submissions").create_signed_url(path, SIGNED_URL_SECONDS)
+        url = signed.get("signedURL") or signed.get("signedUrl")
+    except Exception as exc:
+        logger.warning("Signed URL failed for %s: %s", submission_id, exc)
+        url = None
+    if not url:
+        raise HTTPException(status_code=404, detail="הקובץ של ההגשה לא נמצא באחסון.")
+    return {"url": url, "file_name": submission["file_name"]}
 
 
 @app.get("/api/assignments/{assignment_id}/my-grade")

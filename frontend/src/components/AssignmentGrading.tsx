@@ -27,6 +27,9 @@ export function AssignmentGrading({ assignmentId }: { assignmentId: string }) {
     setData(await fetchGradingSubmissions(assignmentId));
   }
 
+  const due = data?.assignment.due_date;
+  const windowOpen = Boolean(due && new Date(due).getTime() > Date.now());
+
   return (
     <section className="mt-2 space-y-3 border-t pt-3">
       <button type="button" disabled={busy} onClick={() => void run(loadSubmissions)}>
@@ -36,6 +39,12 @@ export function AssignmentGrading({ assignmentId }: { assignmentId: string }) {
       {busy && <p role="status">מעבד בקשה…</p>}
       {error && <p role="alert" className="text-red-700">{error}</p>}
       {data?.submissions.length === 0 && <p>אין הגשות למטלה זו.</p>}
+
+      {windowOpen && data && (
+        <p className="font-semibold text-amber-700">
+          אפשר לתת ציון רק אחרי מועד ההגשה – תיבת ההגשה עדיין פתוחה.
+        </p>
+      )}
 
       {data?.submissions.map((submission) => {
         const savedGrade = submission.submission_grades;
@@ -86,12 +95,12 @@ export function AssignmentGrading({ assignmentId }: { assignmentId: string }) {
             </label>
 
             <div className="flex gap-3">
-              <button type="submit" disabled={busy || published}>
+              <button type="submit" disabled={busy || published || windowOpen}>
                 שמור טיוטה
               </button>
               <button
                 type="button"
-                disabled={busy || !savedGrade || published}
+                disabled={busy || !savedGrade || published || windowOpen}
                 onClick={() => void run(async () => {
                   await publishSubmissionGrade(submission.id);
                   await loadSubmissions();

@@ -62,6 +62,9 @@ export interface Course {
   enrolledStudentIds: string[];
   units: LearningUnit[];
   createdAt: string;
+  unitsCount?: number;
+  materialsCount?: number;
+  progressPercent?: number;
 }
 
 export type SubmissionType = 'pdf' | 'zip' | 'code';
