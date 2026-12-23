@@ -57,6 +57,7 @@ def publish_assignment(token: str, due_in: timedelta = timedelta(days=2)) -> dic
         "due_date": (datetime.now(timezone.utc) + due_in).isoformat(),
         "max_grade": 100,
         "status": "published",
+        "allowed_formats": [".pdf", ".txt"],
     }
     return call("POST", f"{COURSES}/api/assignments", token, json.dumps(payload).encode())
 

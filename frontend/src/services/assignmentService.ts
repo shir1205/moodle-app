@@ -106,6 +106,7 @@ export class AssignmentService {
       instructions: string;
       dueDate: string;
       maxGrade: number;
+      allowedFormats?: string[];
       publish?: boolean;
     }
   ): Promise<Assignment> {
@@ -115,6 +116,7 @@ export class AssignmentService {
       instructions: params.instructions,
       due_date: params.dueDate,
       max_grade: params.maxGrade,
+      allowed_formats: params.allowedFormats,
       ...(params.publish ? { status: 'published' as const } : {}),
     });
     return mapApiAssignment(updated);
@@ -536,6 +538,7 @@ export class AssignmentService {
         instructions: params.instructions,
         due_date: params.dueDate,
         max_grade: params.maxGrade ?? ACADEMIC_THRESHOLDS.MAX_GRADE_DEFAULT,
+        allowed_formats: params.allowedFormats,
         status,
       }),
     });

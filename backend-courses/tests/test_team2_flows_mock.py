@@ -207,7 +207,7 @@ def client(db):
 
 def new_assignment(status="draft", due=None, **extra):
     return {"course_id": COURSE_ID, "unit_id": "unit-1", "title": "מטלת בדיקה", "instructions": "הנחיות",
-            "due_date": due or future(), "max_grade": 100, "status": status, **extra}
+            "due_date": due or future(), "max_grade": 100, "status": status, "allowed_formats": [".py"], **extra}
 
 
 # ---------------------------------------------------------------- stories 22 & 25
@@ -338,3 +338,15 @@ def test_my_submissions_include_assignment_and_course(client, db):
     db.tables["assignments"] = [{"id": "a1", "course_id": COURSE_ID, "title": "מטלה 1"}]
     row = client.get("/api/me/submissions", headers=STUDENT()).json()[0]
     assert (row["assignment_title"], row["course_id"], row["course_title"]) == ("מטלה 1", COURSE_ID, "מבני נתונים")
+
+
+def test_allowed_formats_are_saved_and_enforced(client, db):
+    body = {**new_assignment("published"), "allowed_formats": [".PY"]}
+    created = client.post("/api/assignments", json=body, headers=LECTURER()).json()
+    assert created["allowed_formats"] == [".py"]
+    url = f"/api/assignments/{created['id']}"
+    rejected = client.post(f"{url}/submit", files={"file": ("a.pdf", b"x")}, headers=STUDENT())
+    assert rejected.status_code == 400
+    updated = client.patch(url, json={"allowed_formats": [".pdf", ".zip"]}, headers=LECTURER()).json()
+    assert updated["allowed_formats"] == [".pdf", ".zip"]
+    assert client.patch(url, json={"allowed_formats": [".exe"]}, headers=LECTURER()).status_code == 400

@@ -350,6 +350,7 @@ export async function updateAssignmentOnApi(
     instructions?: string;
     due_date?: string;
     max_grade?: number;
+    allowed_formats?: string[];
     status?: 'draft' | 'published';
   }
 ): Promise<any> {

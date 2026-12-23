@@ -54,7 +54,7 @@ def create_assignment(token: str, seconds: int = 2 * 86400) -> dict:
         "course_id": env("E2E_COURSE_ID"), "unit_id": unit_id(token),
         "title": f"E2E-{uuid.uuid4().hex[:6]}", "instructions": "E2E",
         "due_date": (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(),
-        "max_grade": 100, "status": "published",
+        "max_grade": 100, "status": "published", "allowed_formats": [".pdf", ".txt"],
     }
     return call("POST", f"{COURSES}/api/assignments", token, json.dumps(payload).encode())
 
@@ -123,8 +123,7 @@ def test_submit_assignment(browser: Browser):
         student = login(browser, "STUDENT")
         student.goto(assignment_url(assignment))
         student.locator("#student-file-input").set_input_files(
-            files=[{"name": "E2E-answer.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4 E2E"}],
-            timeout=WAIT,
+            files=[{"name": "E2E-answer.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4 E2E"}], timeout=WAIT
         )
         student.get_by_role("button", name="הגש מטלה").click()
         expect(student.get_by_text("הוגש בהצלחה", exact=True)).to_be_visible(timeout=WAIT)
