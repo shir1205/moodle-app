@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { BoldText } from '../components/common/BoldText';
 import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -199,12 +200,17 @@ export const AiAssistantPage: React.FC = () => {
     }
   };
 
+  // ברכת הצ'אט מציגה את שם הקורס הנבחר (הקורסים נטענים אחרי שהדף נפתח, ולכן לא נשמר בתוך ה-state)
+  const welcomeText = `שלום! אני עוזר ה-AI הפדגוגי שלך${
+    selectedCourse ? ` בקורס ${selectedCourse.title}` : ''
+  }. ניתן לשאול אותי כל שאלה על חומרי ההרצאה, לבקש המחשות ודוגמאות קוד, או לבקש: "הסבר בפשטות רבה יותר עם דוגמה". איך אוכל לעזור לך היום?`;
+
   // 1. SMART CHAT STATE
   const [chatMessages, setChatMessages] = useState<AiChatMessage[]>([
     {
       id: 'welcome',
       role: 'assistant',
-      content: `שלום! אני עוזר ה-AI הפדגוגי שלך בקורס ${selectedCourse ? selectedCourse.title : ''}. ניתן לשאול אותי כל שאלה על חומרי ההרצאה, לבקש המחשות ודוגמאות קוד, או לבקש: "הסבר בפשטות רבה יותר עם דוגמה". איך אוכל לעזור לך היום?`,
+      content: `שלום! אני עוזר ה-AI הפדגוגי שלך. ניתן לשאול אותי כל שאלה על חומרי ההרצאה, לבקש המחשות ודוגמאות קוד, או לבקש: "הסבר בפשטות רבה יותר עם דוגמה". איך אוכל לעזור לך היום?`,
       timestamp: new Date().toISOString(),
     },
   ]);
@@ -627,7 +633,7 @@ export const AiAssistantPage: React.FC = () => {
                         : 'bg-indigo-600 text-white shadow-sm'
                     }`}
                   >
-                    {msg.content}
+                    <BoldText text={msg.id === 'welcome' ? welcomeText : msg.content} />
                   </div>
                 </div>
               );

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { BoldText } from '../components/common/BoldText';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -481,7 +482,7 @@ export const LecturerDashboardPage: React.FC = () => {
           </div>
         ) : classInsights ? (
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap animate-in fade-in">
-            {classInsights}
+            <BoldText text={classInsights} />
           </div>
         ) : (
           <div className="text-center py-6 text-xs text-slate-400 border border-dashed rounded-xl border-slate-200 dark:border-slate-800">
