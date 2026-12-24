@@ -308,7 +308,7 @@ export class AiService {
 סיכום ציונים וביצועים: ${gradesSummary}.
 השב בעברית חמה, אקדמית ומעודדת עם 2 טיפים מעשיים וממוקדים לשיפור.`;
 
-      const res = await this.callApi('/api/ai/generate', { prompt });
+      const res = await this.callAiBackend('/api/ai/generate', { prompt });
       return { recommendation: res.text, isFallback: false };
     } catch {
       return {
@@ -346,7 +346,7 @@ export class AiService {
 3. צוואר בקבוק פדגוגי אפשרי
 4. המלצה להרצאה הבאה`;
 
-      const res = await this.callApi('/api/ai/generate', { prompt });
+      const res = await this.callAiBackend('/api/ai/generate', { prompt });
       return { insights: res.text, isFallback: false };
     } catch {
       return {
@@ -374,7 +374,7 @@ export class AiService {
 סיבת הפנייה: ${params.warningReason}.
 המטרה היא לעודד את הסטודנט/ית ולא לנזוף בהם, ולהזמין אותם לקבלת עזרה והגשת תוכנית השלמה.`;
 
-      const res = await this.callApi('/api/ai/generate', { prompt });
+      const res = await this.callAiBackend('/api/ai/generate', { prompt });
       return { draft: res.text, isFallback: false };
     } catch {
       return {
