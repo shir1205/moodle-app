@@ -426,7 +426,7 @@ def ai_feedback(
         materials_text = materials_prompt_block(get_course_materials(course_id))
         if not materials_text:
             no_materials_note = (
-                f"לא נמצאו חומרי לימוד עבור הקורס ({course_id}); "
+                "לא נמצאו חומרי לימוד עבור הקורס; "
                 "המשוב מבוסס על השאלה והפתרון בלבד."
             )
 

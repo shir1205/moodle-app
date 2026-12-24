@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { BoldText } from '../components/common/BoldText';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -557,7 +558,7 @@ export const StudentDashboardPage: React.FC = () => {
                   <Sparkles className="w-4 h-4" />
                   <span>המלצת AI מותאמת אישית:</span>
                 </div>
-                <p className="whitespace-pre-wrap">{aiTip}</p>
+                <p className="whitespace-pre-wrap"><BoldText text={aiTip} /></p>
               </div>
             )}
 
