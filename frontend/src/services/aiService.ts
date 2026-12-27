@@ -20,6 +20,12 @@ function warningFor(error: unknown): string {
   return err?.message || AI_CONFIG.BUSY_FALLBACK_MESSAGE;
 }
 
+export interface PracticeScopeUnit {
+  id: string;
+  title: string;
+  materials: { id: string; title: string }[];
+}
+
 export class AiService {
   /**
    * Helper to make request to server API route with fallback
@@ -202,7 +208,9 @@ export class AiService {
     difficulty: 'easy' | 'medium' | 'hard',
     questionCount = AI_CONFIG.DEFAULT_PRACTICE_QUESTIONS_COUNT,
     studiedUpTo?: string,
-    courseId?: string
+    courseId?: string,
+    unitId?: string,
+    materialId?: string
   ): Promise<{ quiz: PracticeQuiz; isFallback: boolean; warning?: string; notice?: string }> {
     const difficultyHe = { easy: 'קל', medium: 'בינוני', hard: 'קשה' }[difficulty];
     const res = await this.callAiBackend('/api/ai/generate-questions', {
@@ -211,6 +219,8 @@ export class AiService {
       count: Math.min(questionCount, 10),
       studied_up_to: studiedUpTo?.trim() || undefined,
       course_id: courseId || undefined,
+      unit_id: unitId || undefined,
+      material_id: materialId || undefined,
     });
 
     return {
@@ -242,10 +252,10 @@ export class AiService {
   }
 
   /**
-   * Story 3.5: titles of the course's real materials (Supabase), offered as "עד איפה למדתי" suggestions.
-   * Never throws: with no materials or on any error the field simply stays free text.
+   * Item 18: the course's real materials grouped by unit (course -> unit -> material), no duplicates.
+   * Never throws: with no materials or on any error the student can still type "עד איפה למדתי" freely.
    */
-  static async getPracticeScope(courseId: string): Promise<string[]> {
+  static async getPracticeScope(courseId: string): Promise<PracticeScopeUnit[]> {
     if (!courseId) return [];
     try {
       const response = await authFetch(
@@ -253,7 +263,13 @@ export class AiService {
       );
       if (!response.ok) return [];
       const data = await response.json();
-      return (data.materials || []).map((m: { title: string }) => m.title).filter(Boolean);
+      return (data.units || []).map(
+        (u: { id?: string | null; title: string; materials: { id?: string | null; title: string }[] }) => ({
+          id: u.id || '',
+          title: u.title,
+          materials: (u.materials || []).map((m) => ({ id: m.id || '', title: m.title })),
+        })
+      );
     } catch {
       return [];
     }

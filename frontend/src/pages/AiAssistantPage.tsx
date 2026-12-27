@@ -8,7 +8,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { CourseService } from '../services/courseService';
-import { AiService } from '../services/aiService';
+import { AiService, type PracticeScopeUnit } from '../services/aiService';
 import { AssignmentService } from '../services/assignmentService';
 import { AI_CONFIG, ROLES } from '../config/constants';
 import {
@@ -239,7 +239,9 @@ export const AiAssistantPage: React.FC = () => {
   const [practiceStudiedUpTo, setPracticeStudiedUpTo] = useState('');
   const [practiceNotice, setPracticeNotice] = useState('');
   const [practiceInfo, setPracticeInfo] = useState('');
-  const [practiceScopeOptions, setPracticeScopeOptions] = useState<string[]>([]);
+  const [practiceUnits, setPracticeUnits] = useState<PracticeScopeUnit[]>([]);
+  const [practiceUnitId, setPracticeUnitId] = useState('');
+  const [practiceMaterialId, setPracticeMaterialId] = useState('');
   const [userAnswers, setUserAnswers] = useState<Record<string, number>>({});
   const [revealedSolutions, setRevealedSolutions] = useState(false);
 
@@ -384,10 +386,12 @@ export const AiAssistantPage: React.FC = () => {
   // Story 3.5: "עד איפה למדתי" suggestions come from the course's real materials
   useEffect(() => {
     let cancelled = false;
-    setPracticeScopeOptions([]);
+    setPracticeUnits([]);
+    setPracticeUnitId('');
+    setPracticeMaterialId('');
     if (!selectedCourseId) return;
-    AiService.getPracticeScope(selectedCourseId).then((titles) => {
-      if (!cancelled) setPracticeScopeOptions(titles);
+    AiService.getPracticeScope(selectedCourseId).then((units) => {
+      if (!cancelled) setPracticeUnits(units);
     });
     return () => {
       cancelled = true;
@@ -404,13 +408,24 @@ export const AiAssistantPage: React.FC = () => {
     setUserAnswers({});
     setRevealedSolutions(false);
 
+    // Item 18: with units the scope comes from the selection, otherwise from the free text field
+    const selectedUnit = practiceUnits.find((u) => u.id === practiceUnitId);
+    const selectedMaterial = selectedUnit?.materials.find((m) => m.id === practiceMaterialId);
+    const studiedUpToText = selectedUnit
+      ? selectedMaterial
+        ? `${selectedUnit.title} - ${selectedMaterial.title}`
+        : selectedUnit.title
+      : practiceStudiedUpTo;
+
     try {
       const res = await AiService.generatePracticeQuiz(
         practiceTopic || (selectedCourse ? selectedCourse.title : 'מדעי המחשב'),
         practiceDifficulty,
         practiceCount,
-        practiceStudiedUpTo,
-        selectedCourseId || undefined
+        studiedUpToText,
+        selectedCourseId || undefined,
+        practiceUnitId || undefined,
+        practiceMaterialId || undefined
       );
       setPracticeQuiz(res.quiz);
       setPracticeInfo(res.notice || '');
@@ -873,25 +888,70 @@ export const AiAssistantPage: React.FC = () => {
                   <option value="hard">קשה (אתגר)</option>
                 </select>
               </div>
-              <div className="sm:col-span-4">
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  עד איפה למדתי (יחידה / שבוע / נושא, לא חובה)
-                </label>
-                <input
-                  type="text"
-                  value={practiceStudiedUpTo}
-                  onChange={(e) => setPracticeStudiedUpTo(e.target.value)}
-                  list="practice-scope-list"
-                  placeholder="למשל: עד יחידה 4 - עצי חיפוש בינאריים"
-                  maxLength={200}
-                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                />
-                <datalist id="practice-scope-list">
-                  {practiceScopeOptions.map((title) => (
-                    <option key={title} value={title} />
-                  ))}
-                </datalist>
-              </div>
+              {practiceUnits.length > 0 ? (
+                <>
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="practice-unit"
+                      className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      עד איפה למדתי: יחידת לימוד (לא חובה)
+                    </label>
+                    <select
+                      id="practice-unit"
+                      value={practiceUnitId}
+                      onChange={(e) => {
+                        setPracticeUnitId(e.target.value);
+                        setPracticeMaterialId('');
+                      }}
+                      className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    >
+                      <option value="">כל החומר בקורס</option>
+                      {practiceUnits.map((u) => (
+                        <option key={u.id || u.title} value={u.id}>
+                          {u.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="practice-material"
+                      className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      חומר ספציפי ביחידה (לא חובה)
+                    </label>
+                    <select
+                      id="practice-material"
+                      value={practiceMaterialId}
+                      onChange={(e) => setPracticeMaterialId(e.target.value)}
+                      disabled={!practiceUnitId}
+                      className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 disabled:opacity-50"
+                    >
+                      <option value="">כל החומרים עד היחידה</option>
+                      {(practiceUnits.find((u) => u.id === practiceUnitId)?.materials || []).map((m) => (
+                        <option key={m.id || m.title} value={m.id}>
+                          {m.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              ) : (
+                <div className="sm:col-span-4">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    עד איפה למדתי (יחידה / שבוע / נושא, לא חובה)
+                  </label>
+                  <input
+                    type="text"
+                    value={practiceStudiedUpTo}
+                    onChange={(e) => setPracticeStudiedUpTo(e.target.value)}
+                    placeholder="למשל: עד יחידה 4 - עצי חיפוש בינאריים"
+                    maxLength={200}
+                    className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+              )}
 
               <div>
                 <button

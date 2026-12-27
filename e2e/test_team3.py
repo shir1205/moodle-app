@@ -171,6 +171,33 @@ def test_ai_feedback(page: Page):
     expect(page.get_by_text("סיכום הערכה")).to_be_visible()
 
 
-# בדיקה 3: יצירת שאלות תרגול מיחידה
+# בדיקה 3: יצירת שאלות תרגול מיחידה (סיפורים 3.5 ו-7.9, סעיף 18)
 def test_practice_questions(page: Page):
-    pytest.skip("TODO")
+    course_id = env("E2E_COURSE_ID")
+    lecturer = token_for("LECTURER")
+    title = f"E2E-{uuid.uuid4().hex[:6]}"
+    marker = "E2E queue: first in first out. Enqueue adds an item and dequeue removes the first item."
+
+    # הכנה: המרצה מעלה חומר ליחידה בקורס, כדי שתהיה יחידה עם חומר לבחירה
+    material = upload_material(lecturer, course_id, title, make_pdf(marker))
+    try:
+        ui_login(page, "STUDENT")
+        page.goto(f"{BASE}/ai-assistant?courseId={course_id}&tab=practice")
+
+        # הסטודנטית בוחרת יחידה (ואז חומר ספציפי) ולא מקלידה טקסט חופשי
+        unit = page.locator("#practice-unit")
+        expect(page.locator(f'#practice-unit option[value="{material["unit_id"]}"]')).to_have_count(
+            1, timeout=60_000
+        )
+        unit.select_option(value=material["unit_id"])
+        page.locator("#practice-material").select_option(value=material["id"])
+
+        page.get_by_placeholder(re.compile("יסודות|נושא התרגול")).first.fill("E2E תור (Queue)")
+        page.get_by_role("button", name=re.compile("חולל .* שאלות")).click()
+
+        # ה-AI עשוי לקחת כמה שניות: מופיע שאלון עם שאלה ראשונה ואפשרויות תשובה
+        expect(page.get_by_text(re.compile("שאלה 1 מתוך"))).to_be_visible(timeout=AI_WAIT)
+        # יש חומר בקורס, ולכן אין הודעה שאין חומרי לימוד
+        expect(page.get_by_text("עדיין לא הועלו חומרי לימוד")).to_have_count(0)
+    finally:
+        delete_material(lecturer, course_id, material["id"])
