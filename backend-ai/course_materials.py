@@ -48,6 +48,9 @@ def get_course_materials(course_id: str) -> list[dict]:
             db.table("course_materials")
             .select("id, title, description, file_name, file_type, file_url, unit_id")
             .eq("course_id", course_id)
+            # החומרים החדשים קודם: בלי מיון, בקורס עם יותר מ-20 חומרים קובץ
+            # שהמרצה העלתה עכשיו יכול לא להגיע לעוזר בכלל (נמצא בבדיקת E2E)
+            .order("created_at", desc=True)
             .limit(MAX_MATERIALS)
             .execute()
         )

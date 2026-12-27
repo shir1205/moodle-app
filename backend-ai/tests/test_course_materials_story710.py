@@ -75,7 +75,7 @@ def test_no_materials_error_is_clean_503_when_ai_is_down(monkeypatch):
 def test_reads_course_materials_table_by_course_id(monkeypatch):
     """הקריאה עצמה הולכת לטבלה course_materials ומסננת לפי course_id."""
     fake_db = MagicMock()
-    query = fake_db.table.return_value.select.return_value.eq.return_value.limit.return_value
+    query = fake_db.table.return_value.select.return_value.eq.return_value.order.return_value.limit.return_value
     query.execute.return_value.data = REAL_MATERIALS
     monkeypatch.setattr(course_materials, "_db", lambda: fake_db)
 
@@ -85,6 +85,10 @@ def test_reads_course_materials_table_by_course_id(monkeypatch):
     fake_db.table.assert_called_once_with("course_materials")
     fake_db.table.return_value.select.return_value.eq.assert_called_once_with(
         "course_id", "course-real"
+    )
+    # החומרים החדשים ביותר קודם, כדי שקובץ שהועלה עכשיו יגיע לעוזר
+    fake_db.table.return_value.select.return_value.eq.return_value.order.assert_called_once_with(
+        "created_at", desc=True
     )
 
 
