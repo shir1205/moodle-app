@@ -35,7 +35,7 @@ def _db() -> Client | None:
     return _client
 
 
-def get_course_materials(course_id: str) -> list[dict]:
+def get_course_materials(course_id: str, limit: int = MAX_MATERIALS) -> list[dict]:
     """מחזיר את חומרי הקורס מהטבלה. בכל תקלה מחזיר רשימה ריקה (והעוזר יודיע שאין חומרים)."""
     if not course_id:
         return []
@@ -51,12 +51,33 @@ def get_course_materials(course_id: str) -> list[dict]:
             # החומרים החדשים קודם: בלי מיון, בקורס עם יותר מ-20 חומרים קובץ
             # שהמרצה העלתה עכשיו יכול לא להגיע לעוזר בכלל (נמצא בבדיקת E2E)
             .order("created_at", desc=True)
-            .limit(MAX_MATERIALS)
+            .limit(limit)
             .execute()
         )
         return res.data or []
     except Exception as error:  # noqa: BLE001
         logger.warning("Could not read course materials for %s: %s", course_id, error)
+        return []
+
+
+def get_course_units(course_id: str) -> list[dict]:
+    """יחידות הלימוד של הקורס לפי הסדר (learning_units). בכל תקלה מחזיר רשימה ריקה."""
+    if not course_id:
+        return []
+    try:
+        db = _db()
+        if db is None:
+            return []
+        res = (
+            db.table("learning_units")
+            .select("id, title, order_index")
+            .eq("course_id", course_id)
+            .order("order_index")
+            .execute()
+        )
+        return res.data or []
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Could not read units for %s: %s", course_id, error)
         return []
 
 
