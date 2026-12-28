@@ -62,8 +62,9 @@ def prompts(monkeypatch):
     return calls
 
 
-def with_materials(monkeypatch, materials):
-    monkeypatch.setattr(course_materials, "get_course_materials", lambda course_id: materials)
+def with_materials(monkeypatch, materials, units=None):
+    monkeypatch.setattr(course_materials, "get_course_materials", lambda course_id, **kw: materials)
+    monkeypatch.setattr(course_materials, "get_course_units", lambda course_id: units or [])
 
 
 # ---------- חומרי קורס אמיתיים ----------
@@ -85,7 +86,7 @@ def test_course_without_materials_still_works_with_notice(monkeypatch, prompts):
 
 
 def test_without_course_there_is_no_notice_and_no_database_call(monkeypatch, prompts):
-    def must_not_run(course_id):
+    def must_not_run(course_id, **kw):
         raise AssertionError("Supabase must not be read without a course")
 
     monkeypatch.setattr(course_materials, "get_course_materials", must_not_run)
@@ -123,7 +124,7 @@ def test_practice_scope_lists_real_material_titles(monkeypatch):
 def test_practice_scope_empty_course_returns_empty_list(monkeypatch):
     with_materials(monkeypatch, [])
     r = client.get("/api/ai/practice-scope", params={"course_id": "CS101"})
-    assert r.status_code == 200 and r.json() == {"materials": []}
+    assert r.status_code == 200 and r.json() == {"materials": [], "units": []}
 
 
 def test_practice_scope_needs_a_course_and_a_token():

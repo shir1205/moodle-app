@@ -49,6 +49,8 @@ class GenerateQuestionsRequest(BaseModel):
     count: int = Field(default=5, ge=1, le=10)
     studied_up_to: str | None = None  # "עד איפה למדתי"
     course_id: str | None = None  # סיפור 3.5: שאלות לפי חומרי הקורס האמיתיים
+    unit_id: str | None = None  # סעיף 18: עד איזו יחידה למדה (כולל)
+    material_id: str | None = None  # סעיף 18: חומר ספציפי בתוך היחידה (לא חובה)
 
 
 class PracticeQuestion(BaseModel):
@@ -90,22 +92,78 @@ class MaterialOption(BaseModel):
     title: str
 
 
-class PracticeScopeResponse(BaseModel):
+class UnitOption(BaseModel):
+    id: str | None = None
+    title: str
     materials: list[MaterialOption]
+
+
+class PracticeScopeResponse(BaseModel):
+    materials: list[MaterialOption]  # רשימה שטוחה, בלי כותרות כפולות
+    units: list[UnitOption] = []  # סעיף 18: קורס ← יחידה ← חומר
+
+
+SCOPE_MATERIALS_LIMIT = 200
+NO_UNIT_TITLE = "חומרים נוספים"
+
+
+def _material_title(m: dict) -> str:
+    return (m.get("title") or m.get("file_name") or "").strip()
+
+
+def build_scope(materials: list[dict], units: list[dict]) -> PracticeScopeResponse:
+    """מארגן את חומרי הקורס לפי יחידות. כל כותרת מופיעה פעם אחת בתוך יחידה."""
+    unit_titles = {u.get("id"): (u.get("title") or "").strip() for u in units}
+    grouped: dict[str | None, list[MaterialOption]] = {}
+    seen_in_unit: dict[str | None, set[str]] = {}
+    flat: list[MaterialOption] = []
+    flat_seen: set[str] = set()
+    for m in materials:
+        title = _material_title(m)
+        if not title:
+            continue
+        unit_id = m.get("unit_id") if m.get("unit_id") in unit_titles else None
+        if title not in seen_in_unit.setdefault(unit_id, set()):
+            seen_in_unit[unit_id].add(title)
+            grouped.setdefault(unit_id, []).append(MaterialOption(id=m.get("id"), title=title))
+        if title not in flat_seen:
+            flat_seen.add(title)
+            flat.append(MaterialOption(id=m.get("id"), title=title))
+    ordered: list[UnitOption] = []
+    for u in units:  # כבר ממוינות לפי order_index
+        if u.get("id") in grouped:
+            ordered.append(
+                UnitOption(id=u.get("id"), title=unit_titles[u.get("id")] or "יחידה", materials=grouped[u.get("id")])
+            )
+    if None in grouped:
+        ordered.append(UnitOption(id=None, title=NO_UNIT_TITLE, materials=grouped[None]))
+    return PracticeScopeResponse(materials=flat, units=ordered)
 
 
 @router.get("/api/ai/practice-scope", response_model=PracticeScopeResponse)
 def practice_scope(course_id: str = "", current_user: dict = Depends(get_current_user)):
-    """סיפור 3.5: רשימת חומרי הקורס מ-Supabase, כדי שהסטודנטית תבחר "עד איפה למדתי"."""
+    """סעיף 18: חומרי הקורס מ-Supabase בבחירה היררכית, לשדה "עד איפה למדתי"."""
     course_id = course_id.strip()
     if not course_id:
         raise HTTPException(status_code=400, detail="יש לבחור קורס")
-    options = []
-    for m in course_materials.get_course_materials(course_id):
-        title = (m.get("title") or m.get("file_name") or "").strip()
-        if title:
-            options.append(MaterialOption(id=m.get("id"), title=title))
-    return PracticeScopeResponse(materials=options)
+    return build_scope(
+        course_materials.get_course_materials(course_id, limit=SCOPE_MATERIALS_LIMIT),
+        course_materials.get_course_units(course_id),
+    )
+
+
+def materials_up_to(materials: list[dict], units: list[dict], unit_id: str | None, material_id: str | None) -> list[dict]:
+    """החומרים שהסטודנטית למדה: חומר ספציפי, או כל החומרים עד היחידה שנבחרה (כולל)."""
+    if material_id:
+        chosen = [m for m in materials if m.get("id") == material_id]
+        if chosen:
+            return chosen
+    if unit_id:
+        order = {u.get("id"): i for i, u in enumerate(units)}
+        if unit_id in order:
+            limit = order[unit_id]
+            return [m for m in materials if m.get("unit_id") in order and order[m["unit_id"]] <= limit]
+    return materials
 
 
 @router.post("/api/ai/generate-questions", response_model=GenerateQuestionsResponse)
@@ -129,9 +187,15 @@ def generate_questions(req: GenerateQuestionsRequest, current_user: dict = Depen
     notice = None
     course_id = (req.course_id or "").strip()
     if course_id:
-        materials_block = course_materials.materials_prompt_block(
-            course_materials.get_course_materials(course_id)
-        )
+        materials = course_materials.get_course_materials(course_id)
+        if req.unit_id or req.material_id:
+            materials = materials_up_to(
+                course_materials.get_course_materials(course_id, limit=SCOPE_MATERIALS_LIMIT),
+                course_materials.get_course_units(course_id),
+                req.unit_id,
+                req.material_id,
+            )
+        materials_block = course_materials.materials_prompt_block(materials)
         if not materials_block:
             notice = NO_MATERIALS_PRACTICE_NOTICE
 
