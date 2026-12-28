@@ -165,6 +165,39 @@ python -m pytest tests/test_integration.py
 
 בדיקות ההתחברות בקובץ זה משתמשות בפרטי דוגמה. כדי שיעברו צריך להתאים אותם לחשבון בדיקה קיים.
 
+### בדיקות קצה-לקצה (E2E) עם Playwright
+
+כאשר כל 4 השירותים פועלים ב-Docker (`docker compose up --build`), מתקינים פעם אחת את Playwright ואת הדפדפן:
+
+```bash
+pip install pytest pytest-playwright
+python -m playwright install chromium
+```
+
+בתיקיית `e2e/` אין `conftest.py` שטוען את `.env` אוטומטית, ולכן יש לטעון את משתני `E2E_*` מתוך `.env` לסשן ה-PowerShell לפני ההרצה (ללא הכנסת ערכים אמיתיים או סיסמאות למאגר הקוד):
+
+- משתני כתובות (עם ברירת מחדל מקומית): `E2E_BASE_URL`, `E2E_CORE_URL`, `E2E_COURSES_URL`
+- משתני חובה בקובץ `.env`: `E2E_COURSE_ID` (לדוגמה: `course-1`), `E2E_LECTURER_EMAIL`, `E2E_LECTURER_PASSWORD`, `E2E_STUDENT_EMAIL`, `E2E_STUDENT_PASSWORD`
+- עבור `test_encouragement_message` נדרש גם: `E2E_STUDENT_NAME`
+
+טעינת המשתנים מה-`.env` לסשן PowerShell נוכחי (בלי להדפיס ערכים):
+
+```powershell
+Get-Content .env | Where-Object { $_ -match '^\s*E2E_[A-Z0-9_]+=' } | ForEach-Object { $k, $v = $_ -split '=', 2; Set-Item -Path "Env:$($k.Trim())" -Value $v.Trim().Trim('"').Trim("'") }
+```
+
+הרצה בסיסית (לדוגמה צוות 4):
+
+```bash
+python -m pytest e2e/test_team4.py -v
+```
+
+הרצה חזותית בדפדפן להדגמה (כולל האטה קלה לצפייה):
+
+```bash
+python -m pytest e2e/test_team4.py -k "test_grade_in_dashboard or test_assignment_notification" --headed --slowmo 500 -v
+```
+
 ### בדיקת טיפוסים בממשק
 
 ```bash
