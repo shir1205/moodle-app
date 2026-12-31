@@ -32,6 +32,7 @@ from approved_users import (
 )
 from auth_middleware import JWT_ALGORITHM, JWT_SECRET, get_current_user
 from pydantic import BaseModel
+from two_factor_router import router as two_factor_router
 
 app = FastAPI(title="CampuScope Core & Users")
 app.include_router(notifications_router)
@@ -40,6 +41,7 @@ app.include_router(analytics_router)
 app.include_router(admin_router)
 app.include_router(email_status_router)
 app.include_router(approved_users_router)
+app.include_router(two_factor_router)
 
 # מאפשר ל-Frontend (פורט 3000) לפנות לשירות
 _cors_origins = [
