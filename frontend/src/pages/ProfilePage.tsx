@@ -1,6 +1,6 @@
 /**
- * @license
- * SPDX-License-Identifier: Apache-2.0
+- @license
+- SPDX-License-Identifier: Apache-2.0
  */
 
 import React, { useEffect, useState } from 'react';
@@ -23,6 +23,7 @@ import {
   AlertCircle,
   KeyRound,
   CalendarDays,
+  ArrowLeft,
 } from 'lucide-react';
 
 export const ProfilePage: React.FC = () => {
@@ -454,6 +455,33 @@ export const ProfilePage: React.FC = () => {
             </button>
           </div>
         </form>
+      </div>
+
+      {/* Two-Factor Authentication (2FA) Section */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 text-indigo-600" />
+            <span>אימות דו-שלבי (2FA)</span>
+            {currentUser.twoFactorEnabled && (
+              <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300">
+                מופעל
+              </span>
+            )}
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            הוספת שכבת אבטחה נוספת לחשבון באמצעות קוד חד-פעמי שנשלח למייל.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => navigate('/two-factor-setup')}
+          className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm transition-colors flex items-center justify-center gap-1.5 shrink-0"
+        >
+          <span>{currentUser.twoFactorEnabled ? 'ניהול 2FA' : 'הפעלת אימות דו-שלבי'}</span>
+          <ArrowLeft className="w-4 h-4" />
+        </button>
       </div>
     </div>
   );

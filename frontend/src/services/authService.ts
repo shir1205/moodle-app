@@ -1,10 +1,10 @@
 /**
-- @license
-- SPDX-License-Identifier: Apache-2.0
-- 
-- AuthService for CampuScope
-- Handles authentication, registration, email verification, TOTP 2FA for lecturers,
-- backup codes, user management RBAC, and audit logs.
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * AuthService for CampuScope
+ * Handles authentication, registration, email verification, TOTP 2FA for lecturers,
+ * backup codes, user management RBAC, and audit logs.
  */
 
 import { User, AuditLogEntry } from '../types';
@@ -186,6 +186,66 @@ export class AuthService {
     }
   }
 
+  static async sendTwoFactorCodeServer(
+    userId: string,
+    email: string
+  ): Promise<{ success: boolean; error?: string }> {
+    const CORE_API_URL =
+      (import.meta as any).env?.VITE_CORE_API_URL || 'http://localhost:8001';
+
+    try {
+      const response = await fetch(`${CORE_API_URL}/2fa/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: userId, email }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        return {
+          success: false,
+          error: data.detail || 'שגיאה בשליחת קוד האימות למייל',
+        };
+      }
+      return { success: true };
+    } catch {
+      return {
+        success: false,
+        error: 'לא ניתן להתחבר לשרת האימות. ודאי ש-backend-core פועל.',
+      };
+    }
+  }
+
+  static async verifyTwoFactorCodeServer(
+    userId: string,
+    code: string
+  ): Promise<{ success: boolean; error?: string }> {
+    const CORE_API_URL =
+      (import.meta as any).env?.VITE_CORE_API_URL || 'http://localhost:8001';
+
+    try {
+      const response = await fetch(`${CORE_API_URL}/2fa/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: userId, code: code.trim() }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        return {
+          success: false,
+          error: data.detail || 'הקוד שגוי או שפג תוקפו, נסי שוב',
+        };
+      }
+      return { success: true };
+    } catch {
+      return {
+        success: false,
+        error: 'לא ניתן להתחבר לשרת האימות. ודאי ש-backend-core פועל.',
+      };
+    }
+  }
+
   static verifyEmail(userIdOrToken: string): boolean {
     this.init();
     const users = this.getUsers();
@@ -280,7 +340,6 @@ export class AuthService {
     // Lecturer 2FA logic:
     // First login vs returning login decided by account state: twoFactorEnabled
     if (user.role === ROLES.LECTURER) {
-      // Fix 4: send 2FA email code to mock inbox on lecturer login attempt
       this.sendTwoFactorEmailCode(user.id);
       if (!user.twoFactorEnabled) {
         return { success: true, user, requires2FA: true, requiresFirstTime2FASetup: true };
@@ -480,7 +539,7 @@ export class AuthService {
       users[index].hasSetupTwoFactor = false;
       StorageService.set(StorageService.keys.USERS, users);
 
-      // Add audit log entry for 2FA reset (Fix 4)
+      // Add audit log entry for 2FA reset
       const currentUser = this.getCurrentUser();
       const admin = adminUserId ? users.find((u) => u.id === adminUserId) : currentUser;
       const auditLogs = StorageService.get<AuditLogEntry[]>(StorageService.keys.AUDIT_LOGS, []);
@@ -568,7 +627,6 @@ export class AuthService {
       targetUser.assignedCourseIds = assignedCourseIds;
     }
 
-    // Fix 3: When admin changes user's role to lecturer, set twoFactorEnabled = false so their first login uses setup flow
     if (newRole === ROLES.LECTURER && previousRole !== ROLES.LECTURER) {
       targetUser.twoFactorEnabled = false;
       targetUser.hasSetupTwoFactor = false;

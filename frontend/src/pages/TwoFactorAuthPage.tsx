@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { useNavigate, useLocation, Link } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { AuthService } from '../services/authService';
 import { useAuth } from '../context/AuthContext';
 import { AUTH_LIMITS, ROLES, ROLE_LANDING_ROUTES } from '../config/constants';
@@ -29,18 +29,19 @@ import confetti from 'canvas-confetti';
 export const TwoFactorAuthPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { refreshUsers, switchUser } = useAuth();
+  const { currentUser, refreshUsers } = useAuth();
 
-  // Find target lecturer being configured
+  // Prioritize the currently logged-in user (real Supabase UUID)
   const users = AuthService.getUsers();
   const passedUserId = location.state?.userId;
   const targetUser =
+    currentUser ||
     users.find((u) => u.id === passedUserId) ||
     users.find((u) => u.role === ROLES.LECTURER && !u.twoFactorEnabled) ||
     users.find((u) => u.id === 'user-lecturer-1') ||
     users[0];
 
-  const userId = targetUser?.id || 'user-lecturer-1';
+  const userId = targetUser?.id || '';
 
   // 3-step wizard state: 1 = App Info, 2 = QR & Code Verification, 3 = Backup Codes & Finish
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3>(1);
@@ -49,6 +50,9 @@ export const TwoFactorAuthPage: React.FC = () => {
   const [currentCodeInfo, setCurrentCodeInfo] = useState(() => AuthService.generateCurrentTotp());
   const [inputCode, setInputCode] = useState('');
   const [validationError, setValidationError] = useState('');
+  const [isSending, setIsSending] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [emailNotice, setEmailNotice] = useState('');
 
   // Backup codes (exactly 8 codes)
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
@@ -56,12 +60,26 @@ export const TwoFactorAuthPage: React.FC = () => {
   const [copiedCodes, setCopiedCodes] = useState(false);
   const [hasConfirmedSaved, setHasConfirmedSaved] = useState(false);
 
-  // Send 2FA code to mock inbox on mount
-  useEffect(() => {
-    if (userId) {
-      AuthService.sendTwoFactorEmailCode(userId);
+  const handleSendEmailCode = async () => {
+    if (!userId || !targetUser?.email) return;
+    setIsSending(true);
+    setValidationError('');
+    setEmailNotice('');
+
+    const res = await AuthService.sendTwoFactorCodeServer(userId, targetUser.email);
+    setIsSending(false);
+
+    if (res.success) {
+      setEmailNotice(`קוד אימות נשלח לכתובת ${targetUser.email}`);
+    } else {
+      setValidationError(res.error || 'לא הצלחנו לשלוח קוד למייל');
     }
-  }, [userId]);
+  };
+
+  // Send 2FA code via backend-core on mount
+  useEffect(() => {
+    handleSendEmailCode();
+  }, [userId, targetUser?.email]);
 
   // Update rotating code every second
   useEffect(() => {
@@ -71,13 +89,21 @@ export const TwoFactorAuthPage: React.FC = () => {
     return () => clearInterval(timer);
   }, []);
 
-  const handleVerifyStep2 = (e: React.FormEvent) => {
+  const handleVerifyStep2 = async (e: React.FormEvent) => {
     e.preventDefault();
     setValidationError('');
 
-    const isValid = AuthService.verifyTotp(inputCode, userId);
-    if (!isValid) {
-      setValidationError('הקוד שגוי, נסי שוב');
+    if (inputCode.trim().length !== 6) {
+      setValidationError('יש להזין קוד בן 6 ספרות');
+      return;
+    }
+
+    setIsVerifying(true);
+    const res = await AuthService.verifyTwoFactorCodeServer(userId, inputCode);
+    setIsVerifying(false);
+
+    if (!res.success) {
+      setValidationError(res.error || 'הקוד שגוי, נסי שוב');
       return;
     }
 
@@ -134,10 +160,9 @@ ${backupCodes.map((code, index) => `${index + 1}. ${code}`).join('\n')}
 
   const handleFinish = () => {
     AuthService.complete2FASetup(userId);
-    switchUser(userId);
     refreshUsers();
-    const landingRoute = ROLE_LANDING_ROUTES[ROLES.LECTURER] || '/courses';
-    navigate(landingRoute);
+    const returnTo = location.state?.returnTo || '/profile';
+    navigate(returnTo);
   };
 
   return (
@@ -352,16 +377,25 @@ ${backupCodes.map((code, index) => `${index + 1}. ${code}`).join('\n')}
                   placeholder="000000"
                   className="flex-1 py-2.5 text-center font-mono text-2xl tracking-widest rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500 font-bold"
                 />
-                <Link
-                  to="/mock-inbox"
-                  className="px-3.5 py-2.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs font-bold transition-colors shrink-0 flex items-center gap-1.5 shadow-sm"
-                  title="פתיחת תיבת הדואר לקבלת קוד האימות שנשלח"
+                <button
+                  type="button"
+                  onClick={handleSendEmailCode}
+                  disabled={isSending}
+                  className="px-3.5 py-2.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs font-bold transition-colors shrink-0 flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                  title="שליחת קוד אימות חדש למייל"
                 >
                   <Inbox className="w-4 h-4" />
-                  <span>פתח את תיבת הדואר</span>
-                </Link>
+                  <span>{isSending ? 'שולח...' : 'שלח קוד שוב למייל'}</span>
+                </button>
               </div>
             </div>
+
+            {emailNotice && (
+              <div className="flex items-center gap-2 p-3 rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 text-xs font-medium border border-emerald-200 dark:border-emerald-900">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{emailNotice}</span>
+              </div>
+            )}
 
             {validationError && (
               <div className="flex items-center gap-2 p-3 rounded-xl bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 text-xs font-medium border border-rose-200 dark:border-rose-900">
@@ -372,9 +406,10 @@ ${backupCodes.map((code, index) => `${index + 1}. ${code}`).join('\n')}
 
             <button
               type="submit"
-              className="w-full py-3 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl text-sm transition-colors flex items-center justify-center gap-2 shadow-md shadow-teal-600/20"
+              disabled={isVerifying}
+              className="w-full py-3 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl text-sm transition-colors flex items-center justify-center gap-2 shadow-md shadow-teal-600/20 disabled:opacity-50"
             >
-              <span>אמת קוד והמשך לשלב 3: קבלת 8 קודי גיבוי</span>
+              <span>{isVerifying ? 'מאמת מול השרת...' : 'אמת קוד והמשך לשלב 3: קבלת 8 קודי גיבוי'}</span>
               <ArrowLeft className="w-4 h-4" />
             </button>
           </form>
