@@ -4,3 +4,4 @@ python-dotenv==1.0.1
 supabase==2.34.3
 PyJWT
 tzdata
+email-validator
